@@ -95,7 +95,7 @@ Type anything to search titles, projects, branches, PR numbers and the last upda
 
 | | State | Means |
 | :---: | --- | --- |
-| 🟠 | **Needs you** | The session asked you something, is blocked, or was interrupted |
+| 🟠 | **Needs you** | The session asked you something, is blocked, or was interrupted. Also when Claude shows it unread (its sidebar's blue dot): then its line stays gray, since nothing asks you; opening it from the deck clears that |
 | 🔵 | **Running** | Claude is working right now (its live status file says busy) |
 | 🔴 | **Error** | The last turn failed |
 | 🟣 | **Watching** | The work is ready for your review |
@@ -109,6 +109,7 @@ flowchart LR
     subgraph disk["On disk, per Claude Desktop profile"]
         A["claude-code-sessions/.../local_*.json<br/>title, status, PRs, branch"]
         B["claude_desktop_config.json<br/>sidebar groups and order"]
+        E["Local Storage/leveldb<br/>sidebar unread dots"]
         C["~/.claude/sessions/&lt;pid&gt;.json<br/>live busy, waiting or idle"]
         D["~/.claude/projects/*/*.jsonl<br/>terminal sessions: titles, last reply"]
     end
@@ -205,9 +206,12 @@ process it went to in `~/Library/Logs/SessionDeck.log`.
 
 ## Caveats
 
-- It reads Claude Desktop's private files (`claude-code-sessions`, `claude_desktop_config.json`), Claude Code's
-  session files (`~/.claude/sessions`, `~/.claude/projects`) and uses the `claude://code/continue` link. A Claude
-  update can change any of them; `--dump` is the first check.
+- It reads Claude Desktop's private files (`claude-code-sessions`, `claude_desktop_config.json`, the
+  `epitaxy-unread-v1` key in its Local Storage), Claude Code's session files (`~/.claude/sessions`,
+  `~/.claude/projects`) and uses the `claude://code/continue` link. A Claude update can change any of them;
+  `--dump` is the first check. If the unread key goes away, sessions simply stop showing as unread.
+- Claude writes its Local Storage to disk in batches, so an unread dot can take up to about a minute to show up in
+  the deck or to leave it after you read the session in Claude.
 - Not affiliated with Anthropic.
 
 ## Project layout
@@ -216,6 +220,7 @@ process it went to in `~/Library/Logs/SessionDeck.log`.
 Sources/SessionDeck/
   App.swift            entry point, command line flags, menu bar item, login item
   Store.swift          scans every profile every 2 s and builds the snapshot
+  Unread.swift         the sidebar's unread dots, read from Local Storage (LevelDB, Snappy)
   Models.swift         profiles, sessions, states, pull requests
   Opener.swift         GURL Apple Event to the right process, window activation
   Terminal.swift       terminal sessions: scanning, focusing their tab, resuming them

@@ -102,6 +102,8 @@ struct Session: Identifiable, Hashable {
     let group: SidebarGroup?
     /// Set for sessions started from a terminal rather than the desktop app.
     var cli: CLIInfo?
+    /// In Needs you only because Claude Desktop shows it unread (blue dot): nothing else asks for you.
+    var isUnread = false
 
     var deepLink: URL { URL(string: "claude://code/continue?session=\(id)")! }
 }

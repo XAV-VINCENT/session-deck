@@ -185,6 +185,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             return
         }
         guard let instance = store.snapshot.instance(session.instanceId) else { return }
+        store.markOpened(session)
         Opener.open(session, in: instance)
     }
 

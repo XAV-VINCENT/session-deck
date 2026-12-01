@@ -667,7 +667,9 @@ struct SessionRow: View {
 
     private var detailColor: Color {
         switch session.state {
-        case .needsYou: return SessionState.needsYou.color
+        // Unread only: the summary is not a question, so it keeps the plain color. Under the orange dot,
+        // that gray line is what tells these rows apart.
+        case .needsYou: return session.isUnread ? Theme.text2 : SessionState.needsYou.color
         case .error: return SessionState.error.color.opacity(0.9)
         default: return Theme.text2
         }
