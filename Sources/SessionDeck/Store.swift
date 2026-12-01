@@ -97,7 +97,9 @@ final class Store: ObservableObject {
         for session in next.sessions where !firstScan {
             let before = previousStates[session.id]
             let leftRunning = before == .running && session.state != .running
-            let newlyNeedsYou = before != nil && before != .needsYou && session.state == .needsYou
+            // Unread only is no new event: Claude writes the dot to disk up to a minute after the run ends,
+            // and that end already had its banner.
+            let newlyNeedsYou = before != nil && before != .needsYou && session.state == .needsYou && !session.isUnread
             if leftRunning || newlyNeedsYou { onTransition?(session) }
         }
         previousStates = Dictionary(next.sessions.map { ($0.id, $0.state) }, uniquingKeysWith: { a, _ in a })
