@@ -65,6 +65,10 @@ final class Store: ObservableObject {
     private let queue = DispatchQueue(label: "session-deck.scan", qos: .utility)
     private var parsed: [String: (modified: Date, session: RawSession?)] = [:]
     private let cli = CLIScanner()
+    private let unread = UnreadReader()
+    /// Unread sessions opened from the deck, with when: shown as read until Claude Desktop saves its own
+    /// change (up to a minute later) or the session moves again. Only touched on `queue`.
+    private var openedWhileUnread: [String: Date] = [:]
     private var previousStates: [String: SessionState] = [:]
     /// A run that ends on a question arrives as **two** scans, not one: the run stops, and the question
     /// appears on the next pass two seconds later. Alerting on the first gives two sounds for one event
@@ -125,7 +129,9 @@ final class Store: ObservableObject {
         for session in next.sessions where !firstScan {
             let before = previousStates[session.id]
             let leftRunning = before == .running && session.state != .running
-            let newlyNeedsYou = before != nil && before != .needsYou && session.state == .needsYou
+            // Unread only is no new event: Claude writes the dot to disk up to a minute after the run ends,
+            // and that end already had its banner.
+            let newlyNeedsYou = before != nil && before != .needsYou && session.state == .needsYou && !session.isUnread
             // Needs-you wins when a run ends on a question, which is the common case: the banner and the
             // notification should both say what is wanted, not that something stopped.
             if newlyNeedsYou {
@@ -231,6 +237,7 @@ final class Store: ObservableObject {
             instances.append(instance)
 
             let sidebar = readSidebar(dir.appendingPathComponent("claude_desktop_config.json"))
+            let unreadIds = unread.ids(dataDir: dir) ?? []
             let sessionsRoot = dir.appendingPathComponent("claude-code-sessions")
             let accounts = account.map { [$0] } ?? ((try? FileManager.default.contentsOfDirectory(atPath: sessionsRoot.path)) ?? [])
 
@@ -247,7 +254,8 @@ final class Store: ObservableObject {
                         let url = orgDir.appendingPathComponent(file)
                         seenFiles.insert(url.path)
                         guard let raw = cachedParse(url), !raw.isArchived, !raw.isSideChat else { continue }
-                        sessions.append(makeSession(raw, instance: name, live: live[raw.id], group: groups?.group(for: raw.id)))
+                        sessions.append(makeSession(raw, instance: name, live: live[raw.id], group: groups?.group(for: raw.id),
+                                                    isUnread: showsUnread(raw, in: unreadIds)))
                     }
                 }
             }
@@ -289,9 +297,34 @@ final class Store: ObservableObject {
         return session
     }
 
-    private func makeSession(_ raw: RawSession, instance: String, live: LiveStatus?, group: SidebarGroup?) -> Session {
+    /// Claude Desktop's blue dot, unless the session was opened from the deck since it last moved.
+    private func showsUnread(_ raw: RawSession, in unreadIds: Set<String>) -> Bool {
+        guard unreadIds.contains(raw.id) else {
+            openedWhileUnread[raw.id] = nil
+            return false
+        }
+        guard let opened = openedWhileUnread[raw.id] else { return true }
+        if raw.lastActivity > opened {
+            openedWhileUnread[raw.id] = nil
+            return true
+        }
+        return false
+    }
+
+    /// A click on a session that is in Needs you only for being unread clears it now, not when Claude saves.
+    func markOpened(_ session: Session) {
+        guard session.isUnread, !isDemo else { return }
+        let now = Date()
+        queue.async { [weak self] in self?.openedWhileUnread[session.id] = now }
+        scan()
+    }
+
+    /// `isUnread`: Claude Desktop shows the session with a blue dot. Then it goes to Needs you, unless its live status,
+    /// an error or its summary already decides the state.
+    private func makeSession(_ raw: RawSession, instance: String, live: LiveStatus?, group: SidebarGroup?, isUnread: Bool) -> Session {
         let state: SessionState
         var detail: String?
+        var unreadOnly = false
         switch live?.status {
         case "busy", "working", "running":
             state = .running
@@ -306,6 +339,9 @@ final class Store: ObservableObject {
             } else if raw.needsAction != nil || raw.statusCategory == "blocked" || raw.interrupted {
                 state = .needsYou
                 detail = raw.needsAction ?? raw.statusDetail
+            } else if isUnread {
+                state = .needsYou
+                unreadOnly = true
             } else if raw.statusCategory == "review_ready" {
                 state = .review
             } else if raw.statusCategory == "completed" {
@@ -332,7 +368,8 @@ final class Store: ObservableObject {
             isStarred: raw.isStarred,
             parentId: raw.parentId,
             pullRequests: raw.pullRequests,
-            group: group
+            group: group,
+            isUnread: unreadOnly
         )
     }
 
