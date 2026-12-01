@@ -154,10 +154,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         store.onTransition = { [weak self] session, kind in
             guard let self else { return }
-            self.notch?.peek(session)
+            // No peek banner: the island keeps its size when a session ends, and the wings show it.
             guard self.store.alertsOn else { return }
             let did = Notifier.post(session, instance: self.store.snapshot.instance(session.instanceId), kind: kind)
-            deckLog("\(kind.suffix): \(session.title) (banner + \(did))")
+            deckLog("\(kind.suffix): \(session.title) (\(did))")
         }
         Notifier.start { [weak self] id in
             guard let self, let session = self.store.snapshot.sessions.first(where: { $0.id == id }) else { return }
