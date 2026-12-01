@@ -32,8 +32,8 @@ enum DemoData {
                     "Retry the cart badge wait 3 times, or mock the inventory call?", group: current, prs: [pr(1931, "acme-web", "OPEN")]),
             session("w4", "Claude", "Upgrade to React 19", "acme-web", "chore/react-19", ago(26), .review,
                     "CI running on #1928: 4 of 6 checks green", group: current, prs: [pr(1928, "acme-web", "OPEN"), pr(1902, "acme-web", "MERGED")]),
-            session("w5", "Claude", "Dark mode for the settings page", "acme-web", "feat/settings-dark", ago(95), .done,
-                    "Merged #1920 with before and after screenshots", group: current, prs: [pr(1920, "acme-web", "MERGED")]),
+            session("w5", "Claude", "Dark mode for the settings page", "acme-web", "feat/settings-dark", ago(95), .needsYou,
+                    "Merged #1920 with before and after screenshots", group: current, prs: [pr(1920, "acme-web", "MERGED")], unread: true),
             session("w6", "Claude", "Memory leak in the export worker", "acme-worker", "fix/export-leak", ago(240), .error,
                     "Not enough free disk space to set up a worktree. Free up space and try again.", group: stuck),
             session("w7", "Claude", "Rate limits for the public API", "acme-api", nil, ago(60 * 26), .idle,
@@ -94,7 +94,7 @@ enum DemoData {
     private static func session(
         _ id: String, _ instance: String, _ title: String, _ project: String, _ branch: String?, _ last: Date,
         _ state: SessionState, _ detail: String?, starred: Bool = false, parent: String? = nil,
-        group: SidebarGroup? = nil, prs: [PullRequest] = []
+        group: SidebarGroup? = nil, prs: [PullRequest] = [], unread: Bool = false
     ) -> Session {
         Session(
             id: "local_demo_\(id)",
@@ -110,7 +110,8 @@ enum DemoData {
             isStarred: starred,
             parentId: parent.map { "local_demo_\($0)" },
             pullRequests: prs,
-            group: group
+            group: group,
+            isUnread: unread
         )
     }
 }
