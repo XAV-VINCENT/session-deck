@@ -154,6 +154,9 @@ Centre entries or the banner below.
   will not open the session. Sign the app and `build.sh` uses the identity, enabling its own entries.
   A free Apple ID supplies a certificate: Xcode ▸ Settings ▸ Accounts ▸ **+** ▸ Apple ID, then
   **Manage Certificates…** ▸ **+** ▸ **Apple Development**. `--selftest-notify` says which half you have.
+- **Quiet while you watch**: no alert for a Claude session you are looking at, meaning its window is in
+  front, it is the session open there, and you touched the keyboard or mouse in the last minute. On
+  Claude's Chat tab or a new-session screen, the last Code session you opened still counts as looked at.
 
 ## Configure
 

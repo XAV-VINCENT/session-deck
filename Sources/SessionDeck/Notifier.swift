@@ -51,6 +51,15 @@ enum Notifier {
         return types.map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min() ?? 0
     }
 
+    /// You are reading it: its Claude window is in front, it is the session open there, and you are at the
+    /// desk. An alert would only repeat what is on screen. Walk away (locked, or a quiet minute) and it alerts.
+    /// Terminal sessions never qualify: the deck can tell their terminal is in front, but not which tab.
+    /// Known gap: Claude stamps only Code sessions, so on its Chat tab or a new-session screen the last Code
+    /// session you opened still counts as open, and its alert is skipped.
+    static func isWatching(isOpen: Bool, instancePid: pid_t?, frontPid: pid_t?, away: Bool) -> Bool {
+        isOpen && instancePid != nil && instancePid == frontPid && !away
+    }
+
     static var screenIsLocked: Bool {
         guard let info = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
         return info["CGSSessionScreenIsLocked"] as? Bool ?? false
@@ -336,6 +345,15 @@ extension Notifier {
         expect("config.json outranks the menu toggle", precedence == [false, true, false, true],
                "toggle alone off/on, then config false over toggle on, config true over toggle off -> "
                    + precedence.map { $0 ? "on" : "off" }.joined(separator: ", "))
+        let watching = [isWatching(isOpen: true, instancePid: 10, frontPid: 10, away: false),
+                        isWatching(isOpen: false, instancePid: 10, frontPid: 10, away: false),
+                        isWatching(isOpen: true, instancePid: 10, frontPid: 11, away: false),
+                        isWatching(isOpen: true, instancePid: 10, frontPid: 10, away: true),
+                        isWatching(isOpen: true, instancePid: nil, frontPid: nil, away: false)]
+        expect("an alert is skipped only for the open session of the window in front, with you at the desk",
+               watching == [true, false, false, false, false],
+               "open+front+here, another session open, another app in front, away, no process -> "
+                   + watching.map { $0 ? "skip" : "alert" }.joined(separator: ", "))
         expect("away means a locked screen or a quiet minute", gate == [false, false, true, true],
                "0 s, 59 s, 60 s, locked -> " + gate.map { $0 ? "away" : "here" }.joined(separator: ", "))
         expect("the idle clock reads", secondsIdle >= 0 && secondsIdle.isFinite,
