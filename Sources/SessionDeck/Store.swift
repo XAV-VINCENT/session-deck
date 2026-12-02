@@ -26,6 +26,20 @@ final class Store: ObservableObject {
     /// What the app actually checks.
     var alertsOn: Bool { Self.alertsOn(config: config.notifications, toggle: notifies) }
 
+    /// The sound picked in the ⋯ menu for each kind of alert, keyed like `sounds` in config.json.
+    @Published var pickedSounds = UserDefaults.standard.dictionary(forKey: "sounds") as? [String: String] ?? [:] {
+        didSet { if !isDemo { UserDefaults.standard.set(pickedSounds, forKey: "sounds") } }
+    }
+
+    /// Same precedence as `alertsOn`: config.json, then the menu, then the kind's own default.
+    static func sound(for kind: Notifier.Kind, config: [String: String]?, picked: [String: String]) -> String {
+        config?[kind.configKey] ?? picked[kind.configKey] ?? kind.defaultSound
+    }
+
+    func sound(for kind: Notifier.Kind) -> String {
+        Self.sound(for: kind, config: config.sounds, picked: pickedSounds)
+    }
+
     /// Made-up profiles and sessions (`--demo`, README pictures): nothing on disk is read.
     let isDemo: Bool
 
@@ -197,7 +211,7 @@ final class Store: ObservableObject {
             for session in sessions.sorted(by: { ($0.group?.order ?? 10_000, -$0.lastActivity.timeIntervalSince1970) < ($1.group?.order ?? 10_000, -$1.lastActivity.timeIntervalSince1970) }) {
                 let group = session.isStarred ? "Pinned" : session.group?.name ?? "Sessions"
                 let prs = session.pullRequests.prefix(3).map { "#\($0.number)" }.joined(separator: ",")
-                lines.append("  [\(group)] \(session.state.label.padding(toLength: 9, withPad: " ", startingAt: 0)) \(session.lastActivity.compactAgo.padding(toLength: 4, withPad: " ", startingAt: 0)) \(session.parentId == nil ? "" : "↳ ")\(session.title) · \(session.project) \(prs) | \(session.detail ?? "")")
+                lines.append("  [\(group)] \(session.state.label.padding(toLength: 9, withPad: " ", startingAt: 0)) \(session.lastActivity.compactAgo.padding(toLength: 4, withPad: " ", startingAt: 0)) \(session.parentId == nil ? "" : "↳ ")\(session.title)\(session.isOpenInClaude ? " (open in Claude)" : "") · \(session.project) \(prs) | \(session.detail ?? "")")
             }
         }
         return lines.joined(separator: "\n")
@@ -238,6 +252,9 @@ final class Store: ObservableObject {
 
             let sidebar = readSidebar(dir.appendingPathComponent("claude_desktop_config.json"))
             let unreadIds = unread.ids(dataDir: dir) ?? []
+            // Claude stamps `lastFocusedAt` when you open a session, and not again while you stay in it,
+            // so the newest stamp in a profile is the session open in its window.
+            var open: (id: String, at: Date)?
             let sessionsRoot = dir.appendingPathComponent("claude-code-sessions")
             let accounts = account.map { [$0] } ?? ((try? FileManager.default.contentsOfDirectory(atPath: sessionsRoot.path)) ?? [])
 
@@ -253,11 +270,18 @@ final class Store: ObservableObject {
                         guard !archived.contains(id) else { continue }
                         let url = orgDir.appendingPathComponent(file)
                         seenFiles.insert(url.path)
-                        guard let raw = cachedParse(url), !raw.isArchived, !raw.isSideChat else { continue }
+                        guard let raw = cachedParse(url) else { continue }
+                        // Before the filter: a side chat you are in is the open session, even though the
+                        // deck does not list it, so the session behind it must not count as open.
+                        if let at = raw.lastFocused, at > open?.at ?? .distantPast { open = (raw.id, at) }
+                        guard !raw.isArchived, !raw.isSideChat else { continue }
                         sessions.append(makeSession(raw, instance: name, live: live[raw.id], group: groups?.group(for: raw.id),
                                                     isUnread: showsUnread(raw, in: unreadIds)))
                     }
                 }
+            }
+            if let open, let index = sessions.lastIndex(where: { $0.id == open.id }) {
+                sessions[index].isOpenInClaude = true
             }
         }
         parsed = parsed.filter { seenFiles.contains($0.key) }
@@ -451,6 +475,8 @@ struct RawSession {
     let project: String
     let branch: String?
     let lastActivity: Date
+    /// When you last opened it in Claude.
+    let lastFocused: Date?
     let isArchived: Bool
     let isStarred: Bool
     let parentId: String?
@@ -475,6 +501,7 @@ struct RawSession {
         branch = json["branch"] as? String
         let lastActivity = Date(millis: json["lastActivityAt"]) ?? .distantPast
         self.lastActivity = lastActivity
+        lastFocused = Date(millis: json["lastFocusedAt"])
         isArchived = json["isArchived"] as? Bool ?? false
         isStarred = json["isStarred"] as? Bool ?? false
         let spawnedFrom = json["spawnedFrom"] as? [String: Any]

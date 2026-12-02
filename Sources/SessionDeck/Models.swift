@@ -104,6 +104,8 @@ struct Session: Identifiable, Hashable {
     var cli: CLIInfo?
     /// In Needs you only because Claude Desktop shows it unread (blue dot): nothing else asks for you.
     var isUnread = false
+    /// The session open in its Claude window, whether or not that window is in front.
+    var isOpenInClaude = false
 
     var deepLink: URL { URL(string: "claude://code/continue?session=\(id)")! }
 }

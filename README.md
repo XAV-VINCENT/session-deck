@@ -38,7 +38,7 @@ them all and puts the answer around your notch.
   </tr>
   <tr>
     <td>Sessions waiting for you on the left of the camera, running sessions on the right, in the same order as the deck's counters. Nothing pending: a green check.</td>
-    <td>A session finished or started waiting for you: a banner drops for 6 seconds. Click it to jump in. Turn alerts on and it is joined by a sound: <code>Glass</code> for finished, <code>Submarine</code> for waiting.</td>
+    <td>A session finished or started waiting for you: a banner drops for 6 seconds. Click it to jump in. Turn alerts on and it is joined by a sound: <code>Glass</code> for finished, <code>Submarine</code> for needs you, or any other sound you pick in the <code>⋯</code> menu.</td>
   </tr>
 </table>
 
@@ -154,6 +154,9 @@ Centre entries or the banner below.
   will not open the session. Sign the app and `build.sh` uses the identity, enabling its own entries.
   A free Apple ID supplies a certificate: Xcode ▸ Settings ▸ Accounts ▸ **+** ▸ Apple ID, then
   **Manage Certificates…** ▸ **+** ▸ **Apple Development**. `--selftest-notify` says which half you have.
+- **Quiet while you watch**: no alert for a Claude session you are looking at, meaning its window is in
+  front, it is the session open there, and you touched the keyboard or mouse in the last minute. On
+  Claude's Chat tab or a new-session screen, the last Code session you opened still counts as looked at.
 
 ## Configure
 
@@ -186,6 +189,7 @@ Centre entries or the banner below.
 | `instances.cli` | label `Terminal` | The Terminal card: same `label`, `color` and `hidden` keys |
 | `terminal` | the terminal your last open session ran in | Where closed terminal sessions resume: `warp`, `iterm` or `terminal` |
 | `notifications` | `false` | `true` turns the sound and notifications on (also in the `⋯` menu) |
+| `sounds` | `{"finished": "Glass", "needsYou": "Submarine"}` | The sound for each alert: any sound in `~/Library/Sounds`, `/Library/Sounds` or `/System/Library/Sounds` by name, or `"none"` (also in the `⋯` menu) |
 
 `<folder>` is the profile's folder in `~/Library/Application Support`: `Claude`, `Claude-Personal`, and so on.
 The Terminal card's key is `cli`.
