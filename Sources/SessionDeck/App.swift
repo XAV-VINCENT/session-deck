@@ -156,7 +156,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             guard let self else { return }
             // No peek banner: the island keeps its size when a session ends, and the wings show it.
             guard self.store.alertsOn else { return }
-            let did = Notifier.post(session, instance: self.store.snapshot.instance(session.instanceId), kind: kind)
+            let did = Notifier.post(session, instance: self.store.snapshot.instance(session.instanceId), kind: kind,
+                                    sound: self.store.sound(for: kind))
             deckLog("\(kind.suffix): \(session.title) (\(did))")
         }
         Notifier.start { [weak self] id in

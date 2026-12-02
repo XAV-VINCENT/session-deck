@@ -424,6 +424,8 @@ private struct SettingsMenu: View {
             Toggle("Notify when a session finishes or needs you", isOn: $store.notifies)
                 // config.json outranks the toggle, so do not offer a switch that cannot move.
                 .disabled(store.config.notifications != nil)
+            soundPicker("Sound when a session finishes", for: .finished)
+            soundPicker("Sound when a session needs you", for: .needsYou)
             Toggle("Open at login", isOn: Binding(
                 get: { launchAtLogin },
                 set: { launchAtLogin = LoginItem.set($0) }
@@ -449,6 +451,23 @@ private struct SettingsMenu: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
+    }
+
+    /// A submenu of every sound by name. Picking one plays it, so you hear what you chose.
+    private func soundPicker(_ title: String, for kind: Notifier.Kind) -> some View {
+        Picker(title, selection: Binding(
+            get: { store.sound(for: kind) },
+            set: { name in
+                store.pickedSounds[kind.configKey] = name
+                AlertSound.play(name)
+            }
+        )) {
+            ForEach(AlertSound.names, id: \.self) { Text($0).tag($0) }
+            Divider()
+            Text("None").tag(AlertSound.silent)
+        }
+        // config.json outranks the menu, as for the toggle above.
+        .disabled(store.config.sounds?[kind.configKey] != nil)
     }
 }
 

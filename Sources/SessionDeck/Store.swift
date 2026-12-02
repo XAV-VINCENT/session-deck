@@ -26,6 +26,20 @@ final class Store: ObservableObject {
     /// What the app actually checks.
     var alertsOn: Bool { Self.alertsOn(config: config.notifications, toggle: notifies) }
 
+    /// The sound picked in the ⋯ menu for each kind of alert, keyed like `sounds` in config.json.
+    @Published var pickedSounds = UserDefaults.standard.dictionary(forKey: "sounds") as? [String: String] ?? [:] {
+        didSet { if !isDemo { UserDefaults.standard.set(pickedSounds, forKey: "sounds") } }
+    }
+
+    /// Same precedence as `alertsOn`: config.json, then the menu, then the kind's own default.
+    static func sound(for kind: Notifier.Kind, config: [String: String]?, picked: [String: String]) -> String {
+        config?[kind.configKey] ?? picked[kind.configKey] ?? kind.defaultSound
+    }
+
+    func sound(for kind: Notifier.Kind) -> String {
+        Self.sound(for: kind, config: config.sounds, picked: pickedSounds)
+    }
+
     /// Made-up profiles and sessions (`--demo`, README pictures): nothing on disk is read.
     let isDemo: Bool
 
