@@ -231,10 +231,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             title.append(NSAttributedString(string: " ●", attributes: [.foregroundColor: color, .font: NSFont.systemFont(ofSize: 9)]))
             title.append(NSAttributedString(string: "\(count)", attributes: [.font: font]))
         }
-        part(running, NSColor(SessionState.running.color))
+        // Needs you first, like the notch and the deck's counters.
         part(needsYou, NSColor(SessionState.needsYou.color))
+        part(running, NSColor(SessionState.running.color))
         statusItem.button?.attributedTitle = title
-        statusItem.button?.toolTip = "\(running) running · \(needsYou) need you · \(current.count) recent sessions"
+        statusItem.button?.toolTip = "\(needsYou) need you · \(running) running · \(current.count) recent sessions"
     }
 }
 

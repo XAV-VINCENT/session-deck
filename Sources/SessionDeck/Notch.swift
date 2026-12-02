@@ -73,15 +73,26 @@ enum NotchMotion {
 private final class NotchPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    /// A deck opened by hover is not the key window: the app the pointer came from keeps the keyboard.
+    /// AppKit spends a click on a window that is not key on making it key, and passes it on only to a view
+    /// that accepts a first mouse. The rows sit in a scroll view, whose views do not, so the first click on
+    /// a row did nothing. Taking the key first, as that click would have anyway, lets it through.
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown, !isKeyWindow { makeKey() }
+        super.sendEvent(event)
+    }
 }
 
-/// The app is never active, so without this the first click on a row would only focus the panel.
+/// The app is never active, so without this a first click would only focus the panel. It covers the views
+/// SwiftUI hit-tests to this view itself (the header, the counters); rows live in a scroll view and never
+/// ask it, so `NotchPanel.sendEvent` covers those.
 private final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
 /// A black pill around the camera notch (or a fake one at the top centre of a screen without one):
-/// running count on the left, needs-you count on the right. Point at it, or press the shortcut,
+/// needs-you count on the left, running count on the right. Point at it, or press the shortcut,
 /// to drop the full deck down.
 final class NotchController {
     private let store: Store
@@ -371,7 +382,8 @@ struct NotchRootView: View {
     }
 }
 
-/// Running count left of the camera, needs-you count right of it (a green check when all is quiet).
+/// Needs-you count left of the camera (a green check when all is quiet), running count right of it:
+/// the same order as the deck's counters.
 struct NotchWings: View {
     @ObservedObject var store: Store
     let notchSize: CGSize
@@ -382,16 +394,6 @@ struct NotchWings: View {
         let needsYou = current.filter(DeckFilter.needsYou.admits).count
         return HStack(spacing: 0) {
             HStack(spacing: 5) {
-                if running > 0 {
-                    GradientSpinner(color: SessionState.running.color, lineWidth: 2.2)
-                        .frame(width: 14, height: 14)
-                    Text(verbatim: "\(running)")
-                        .contentTransition(.numericText())
-                }
-            }
-            .frame(width: NotchModel.wing)
-            Spacer(minLength: notchSize.width)
-            HStack(spacing: 5) {
                 if needsYou > 0 {
                     PulsingDot(color: SessionState.needsYou.color, size: 7)
                         .frame(width: 12, height: 12)
@@ -401,6 +403,16 @@ struct NotchWings: View {
                     Image(systemName: "checkmark")
                         .font(.system(size: 10, weight: .heavy))
                         .foregroundStyle(SessionState.done.color)
+                }
+            }
+            .frame(width: NotchModel.wing)
+            Spacer(minLength: notchSize.width)
+            HStack(spacing: 5) {
+                if running > 0 {
+                    GradientSpinner(color: SessionState.running.color, lineWidth: 2.2)
+                        .frame(width: 14, height: 14)
+                    Text(verbatim: "\(running)")
+                        .contentTransition(.numericText())
                 }
             }
             .frame(width: NotchModel.wing)
@@ -430,6 +442,8 @@ extension NotchController {
         let insideDeck = NSPoint(x: screen.frame.midX + 200, y: screen.frame.maxY - 400)
         let away = NSPoint(x: screen.frame.minX + 40, y: screen.frame.midY)
         let approaching = NSPoint(x: screen.frame.midX - 120, y: screen.frame.maxY - 160)
+        /// The summary line of the first demo row (Payments), left of its PR chip.
+        let onFirstRow = NSPoint(x: screen.frame.midX - 150, y: screen.frame.maxY - 225)
         var failures = 0
         func expect(_ label: String, _ ok: Bool, _ info: String = "") {
             if !ok { failures += 1 }
@@ -470,6 +484,20 @@ extension NotchController {
             )!
             _ = controller.handleKey(event)
         }
+        /// Through the panel's `sendEvent`, where AppKit decides whether a click on a window that is not key
+        /// reaches the view under it.
+        func click(_ point: NSPoint) {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = NSEvent.mouseEvent(
+                    with: type, location: controller.panel.convertPoint(fromScreen: point), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: controller.panel.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0
+                )!
+                controller.panel.sendEvent(event)
+            }
+        }
+        let elsewhere = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 10, height: 10), styleMask: [.titled], backing: .buffered, defer: false)
+        elsewhere.isReleasedWhenClosed = false
         // The live spinner and pulse are Core Animation layers: check they draw and keep animating.
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 80, height: 40), styleMask: [.borderless], backing: .buffered, defer: false)
         let spinner = SpinnerLayerView(frame: NSRect(x: 0, y: 0, width: 40, height: 40))
@@ -514,7 +542,21 @@ extension NotchController {
                 controller.pointerMoved(to: insideDeck)
             }),
             (0.8, { frame("pointer inside the deck keeps it open", open: true); controller.pointerMoved(to: away) }),
-            (1.2, { frame("pointer away collapses", open: false)
+            (1.2, { frame("pointer away collapses", open: false); controller.pointerMoved(to: top) }),
+            // A deck opened by hover is not the key window: the app the pointer came from keeps the keyboard.
+            // `elsewhere` plays that app, since this test process is active itself.
+            (0.5, {
+                controller.pointerMoved(to: insideDeck)
+                elsewhere.makeKeyAndOrderFront(nil)
+                expect("a deck opened by hover is not the key window", controller.model.mode == .expanded && !controller.panel.isKeyWindow,
+                       "mode=\(controller.model.mode) key=\(controller.panel.isKeyWindow)")
+                click(onFirstRow)
+            }),
+            (0.5, {
+                expect("the first click on a row of a hovered deck opens it", opened?.id == firstRow?.id, opened?.title ?? "nothing opened")
+                opened = nil
+                elsewhere.orderOut(nil)
+                controller.pointerMoved(to: away)
                 controller.toggleFromKeyboard()
                 checkCentred(after: [0.05, 0.1])
             }),

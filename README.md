@@ -37,7 +37,7 @@ them all and puts the answer around your notch.
     <td><img src="docs/images/notch-peek.png" alt="Banner under the notch: a session needs you"></td>
   </tr>
   <tr>
-    <td>Running sessions on the left of the camera, sessions waiting for you on the right. Nothing pending: a green check.</td>
+    <td>Sessions waiting for you on the left of the camera, running sessions on the right, in the same order as the deck's counters. Nothing pending: a green check.</td>
     <td>A session finished or started waiting for you: a banner drops for 6 seconds. Click it to jump in. Turn alerts on and it is joined by a sound: <code>Glass</code> for finished, <code>Submarine</code> for waiting.</td>
   </tr>
 </table>

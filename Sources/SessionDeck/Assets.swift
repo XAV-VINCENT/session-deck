@@ -127,10 +127,10 @@ enum Assets {
                     Spacer()
                     HStack(spacing: 4) {
                         Image(nsImage: MenuBarIcon.image).renderingMode(.template)
-                        Text("●").font(.system(size: 9)).foregroundStyle(SessionState.running.color)
-                        Text(verbatim: "\(running)")
                         Text("●").font(.system(size: 9)).foregroundStyle(SessionState.needsYou.color)
                         Text(verbatim: "\(needsYou)")
+                        Text("●").font(.system(size: 9)).foregroundStyle(SessionState.running.color)
+                        Text(verbatim: "\(running)")
                     }
                     .monospacedDigit()
                     .padding(.horizontal, 7)
