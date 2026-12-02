@@ -81,7 +81,7 @@ private final class FirstClickHostingView<Content: View>: NSHostingView<Content>
 }
 
 /// A black pill around the camera notch (or a fake one at the top centre of a screen without one):
-/// running count on the left, needs-you count on the right. Point at it, or press the shortcut,
+/// needs-you count on the left, running count on the right. Point at it, or press the shortcut,
 /// to drop the full deck down.
 final class NotchController {
     private let store: Store
@@ -371,7 +371,8 @@ struct NotchRootView: View {
     }
 }
 
-/// Running count left of the camera, needs-you count right of it (a green check when all is quiet).
+/// Needs-you count left of the camera (a green check when all is quiet), running count right of it:
+/// the same order as the deck's counters.
 struct NotchWings: View {
     @ObservedObject var store: Store
     let notchSize: CGSize
@@ -382,16 +383,6 @@ struct NotchWings: View {
         let needsYou = current.filter(DeckFilter.needsYou.admits).count
         return HStack(spacing: 0) {
             HStack(spacing: 5) {
-                if running > 0 {
-                    GradientSpinner(color: SessionState.running.color, lineWidth: 2.2)
-                        .frame(width: 14, height: 14)
-                    Text(verbatim: "\(running)")
-                        .contentTransition(.numericText())
-                }
-            }
-            .frame(width: NotchModel.wing)
-            Spacer(minLength: notchSize.width)
-            HStack(spacing: 5) {
                 if needsYou > 0 {
                     PulsingDot(color: SessionState.needsYou.color, size: 7)
                         .frame(width: 12, height: 12)
@@ -401,6 +392,16 @@ struct NotchWings: View {
                     Image(systemName: "checkmark")
                         .font(.system(size: 10, weight: .heavy))
                         .foregroundStyle(SessionState.done.color)
+                }
+            }
+            .frame(width: NotchModel.wing)
+            Spacer(minLength: notchSize.width)
+            HStack(spacing: 5) {
+                if running > 0 {
+                    GradientSpinner(color: SessionState.running.color, lineWidth: 2.2)
+                        .frame(width: 14, height: 14)
+                    Text(verbatim: "\(running)")
+                        .contentTransition(.numericText())
                 }
             }
             .frame(width: NotchModel.wing)
