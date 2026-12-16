@@ -26,6 +26,9 @@ struct DeckConfig: Decodable {
     var terminal: String?
     /// `false` silences the macOS notifications for finished and needs-you sessions (the menu toggles it too).
     var notifications: Bool?
+    /// The sound for each alert, by name: `{"finished": "Glass", "needsYou": "Submarine"}`. Any sound in
+    /// `~/Library/Sounds`, `/Library/Sounds` or `/System/Library/Sounds`, or `"none"`. Outranks the ⋯ menu.
+    var sounds: [String: String]?
 
     static var fileURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]

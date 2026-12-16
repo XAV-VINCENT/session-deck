@@ -106,6 +106,8 @@ struct Session: Identifiable, Hashable {
     var isUnread = false
     /// What a running terminal session is doing right now ("Editing middleware.ts"), from its last tool call.
     var activity: String?
+    /// The session open in its Claude window, whether or not that window is in front.
+    var isOpenInClaude = false
 
     var deepLink: URL { URL(string: "claude://code/continue?session=\(id)")! }
 }

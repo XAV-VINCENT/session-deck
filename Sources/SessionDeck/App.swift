@@ -170,7 +170,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             guard let self else { return }
             // No peek banner: the island keeps its size when a session ends, and the wings show it.
             guard self.store.alertsOn else { return }
-            let did = Notifier.post(session, instance: self.store.snapshot.instance(session.instanceId), kind: kind)
+            let instance = self.store.snapshot.instance(session.instanceId)
+            let away = Notifier.isAway(idleSeconds: Notifier.secondsIdle, screenLocked: Notifier.screenIsLocked)
+            if Notifier.isWatching(isOpen: session.isOpenInClaude, instancePid: instance?.pid,
+                                   frontPid: NSWorkspace.shared.frontmostApplication?.processIdentifier, away: away) {
+                deckLog("\(kind.suffix): \(session.title) (skipped: open in front of you)")
+                return
+            }
+            let did = Notifier.post(session, instance: instance, kind: kind, sound: self.store.sound(for: kind))
             deckLog("\(kind.suffix): \(session.title) (\(did))")
         }
         Notifier.start { [weak self] id in
@@ -245,10 +252,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             title.append(NSAttributedString(string: " ●", attributes: [.foregroundColor: color, .font: NSFont.systemFont(ofSize: 9)]))
             title.append(NSAttributedString(string: "\(count)", attributes: [.font: font]))
         }
-        part(running, NSColor(SessionState.running.color))
+        // Needs you first, like the notch and the deck's counters.
         part(needsYou, NSColor(SessionState.needsYou.color))
+        part(running, NSColor(SessionState.running.color))
         statusItem.button?.attributedTitle = title
-        statusItem.button?.toolTip = "\(running) running · \(needsYou) need you · \(current.count) recent sessions"
+        statusItem.button?.toolTip = "\(needsYou) need you · \(running) running · \(current.count) recent sessions"
     }
 }
 

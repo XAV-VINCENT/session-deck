@@ -15,6 +15,10 @@ enum Notifier {
 
         var label: String { self == .finished ? "Finished" : "Needs you" }
         var suffix: String { self == .finished ? "finished" : "needs-you" }
+        /// Its key under `sounds` in config.json and in the saved menu choice.
+        var configKey: String { self == .finished ? "finished" : "needsYou" }
+        /// Two sounds, because "it finished" and "it needs you" deserve different reactions.
+        var defaultSound: String { self == .finished ? "Glass" : "Submarine" }
     }
 
     /// `UNUserNotificationCenter.current()` traps in a process with no bundle, which is how the binary runs
@@ -45,6 +49,15 @@ enum Notifier {
     static var secondsIdle: Double {
         let types: [CGEventType] = [.mouseMoved, .leftMouseDown, .rightMouseDown, .keyDown, .flagsChanged, .scrollWheel]
         return types.map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min() ?? 0
+    }
+
+    /// You are reading it: its Claude window is in front, it is the session open there, and you are at the
+    /// desk. An alert would only repeat what is on screen. Walk away (locked, or a quiet minute) and it alerts.
+    /// Terminal sessions never qualify: the deck can tell their terminal is in front, but not which tab.
+    /// Known gap: Claude stamps only Code sessions, so on its Chat tab or a new-session screen the last Code
+    /// session you opened still counts as open, and its alert is skipped.
+    static func isWatching(isOpen: Bool, instancePid: pid_t?, frontPid: pid_t?, away: Bool) -> Bool {
+        isOpen && instancePid != nil && instancePid == frontPid && !away
     }
 
     static var screenIsLocked: Bool {
@@ -111,10 +124,18 @@ enum Notifier {
     private(set) static var systemNotificationsWork = false
 
     /// Heard, not seen: the banner needs the right screen, and the point is the times you are not looking.
-    /// Two sounds, because "it finished" and "it is waiting for you" deserve different reactions.
-    static func sound(for kind: Kind) {
+    /// A signed build leaves it to the notification, which carries the same sound (`notificationSound`).
+    static func sound(_ name: String) {
         guard !systemNotificationsWork else { return }
-        NSSound(named: kind == .needsYou ? "Submarine" : "Glass")?.play()
+        AlertSound.play(name)
+    }
+
+    /// The picked sound rides on the notification itself, so Focus and the app's sound switch in System
+    /// Settings still silence it. A notification asks for its sound by file name.
+    static func notificationSound(_ name: String) -> UNNotificationSound? {
+        guard name != AlertSound.silent else { return nil }
+        guard let file = AlertSound.files[name] else { return .default }
+        return UNNotificationSound(named: UNNotificationSoundName(file))
     }
 
     /// Called once at launch. The first call shows the system's "allow notifications?" prompt; later calls
@@ -142,8 +163,10 @@ enum Notifier {
     /// one, so a session that flips state repeatedly leaves one entry, not a column of them.
     /// Returns what it did, for the log: the caller adds the banner, which is the one part it owns.
     @discardableResult
-    static func post(_ session: Session, instance: Instance?, kind: Kind) -> String {
-        sound(for: kind)
+    static func post(_ session: Session, instance: Instance?, kind: Kind, sound picked: String) -> String {
+        // A name that is not installed (a typo in config.json) plays the kind's own sound, signed or not.
+        let name = picked == AlertSound.silent || AlertSound.files[picked] != nil ? picked : kind.defaultSound
+        sound(name)
         guard isAvailable else { return "sound" }
         let subtitle = [kind.label, instance?.label, session.project]
             .compactMap { $0 }
@@ -162,7 +185,7 @@ enum Notifier {
         content.title = session.title
         content.subtitle = subtitle
         if !detail.isEmpty { content.body = detail }
-        content.sound = .default
+        content.sound = notificationSound(name)
         content.threadIdentifier = session.id
         content.userInfo = ["sessionId": session.id]
         let request = UNNotificationRequest(identifier: "\(session.id)#\(kind.suffix)", content: content, trigger: nil)
@@ -170,6 +193,37 @@ enum Notifier {
             if let error { deckLog("notification not posted: \(error.localizedDescription)") }
         }
         return "notification"
+    }
+}
+
+/// The sounds an alert can make, by name: the ones macOS ships, plus any you add to a Sounds folder.
+enum AlertSound {
+    /// Picked to make no sound at all.
+    static let silent = "none"
+
+    /// Where `NSSound(named:)` looks, your own folder first.
+    private static let folders = ["~/Library/Sounds", "/Library/Sounds", "/System/Library/Sounds"]
+        .map { NSString(string: $0).expandingTildeInPath }
+    private static let extensions: Set<String> = ["aiff", "aif", "caf", "wav", "m4a", "mp3"]
+
+    /// Name to file name ("Glass" to "Glass.aiff"). Your own sound wins over a system one of the same name.
+    static var files: [String: String] {
+        var found: [String: String] = [:]
+        for folder in folders.reversed() {
+            for file in (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? [] {
+                let url = URL(fileURLWithPath: file)
+                guard extensions.contains(url.pathExtension.lowercased()) else { continue }
+                found[url.deletingPathExtension().lastPathComponent] = file
+            }
+        }
+        return found
+    }
+
+    static var names: [String] { files.keys.sorted() }
+
+    static func play(_ name: String) {
+        guard name != silent else { return }
+        NSSound(named: name)?.play()
     }
 }
 
@@ -252,9 +306,16 @@ extension Notifier {
         check("a question is never held back", [.running, .needsYou], "needs-you")
         check("a run that pauses and resumes reports nothing", [.running, .done, .running], "")
         check("a session that did not move reports nothing", [.idle, .idle], "")
-        expect("both alert sounds exist",
-               NSSound(named: "Submarine") != nil && NSSound(named: "Glass") != nil,
-               "Submarine and Glass")
+        let defaults = [Kind.finished, .needsYou].map(\.defaultSound)
+        expect("both default sounds are found by name",
+               defaults.allSatisfy { AlertSound.files[$0] != nil && NSSound(named: $0) != nil },
+               defaults.map { "\($0) -> \(AlertSound.files[$0] ?? "missing")" }.joined(separator: ", "))
+        let picks = [Store.sound(for: .finished, config: nil, picked: [:]),
+                     Store.sound(for: .needsYou, config: nil, picked: ["needsYou": "Ping"]),
+                     Store.sound(for: .needsYou, config: ["needsYou": "Hero"], picked: ["needsYou": "Ping"])]
+        expect("a picked sound beats the default, and config.json beats both", picks == ["Glass", "Ping", "Hero"],
+               "nothing picked, menu Ping, config Hero over menu Ping -> " + picks.joined(separator: ", "))
+        expect("None makes no sound on the notification", notificationSound(AlertSound.silent) == nil)
 
         // A session title is whatever someone typed at Claude, so it reaches AppleScript as data or not
         // at all. This title carries the two things that break an interpolated script (a
@@ -284,6 +345,15 @@ extension Notifier {
         expect("config.json outranks the menu toggle", precedence == [false, true, false, true],
                "toggle alone off/on, then config false over toggle on, config true over toggle off -> "
                    + precedence.map { $0 ? "on" : "off" }.joined(separator: ", "))
+        let watching = [isWatching(isOpen: true, instancePid: 10, frontPid: 10, away: false),
+                        isWatching(isOpen: false, instancePid: 10, frontPid: 10, away: false),
+                        isWatching(isOpen: true, instancePid: 10, frontPid: 11, away: false),
+                        isWatching(isOpen: true, instancePid: 10, frontPid: 10, away: true),
+                        isWatching(isOpen: true, instancePid: nil, frontPid: nil, away: false)]
+        expect("an alert is skipped only for the open session of the window in front, with you at the desk",
+               watching == [true, false, false, false, false],
+               "open+front+here, another session open, another app in front, away, no process -> "
+                   + watching.map { $0 ? "skip" : "alert" }.joined(separator: ", "))
         expect("away means a locked screen or a quiet minute", gate == [false, false, true, true],
                "0 s, 59 s, 60 s, locked -> " + gate.map { $0 ? "away" : "here" }.joined(separator: ", "))
         expect("the idle clock reads", secondsIdle >= 0 && secondsIdle.isFinite,
@@ -313,9 +383,18 @@ extension Notifier {
                         expect("notifications are enabled for this app",
                                settings.authorizationStatus == .authorized,
                                "\(settings.authorizationStatus.rawValue == 2 ? "authorized" : "status \(settings.authorizationStatus.rawValue)")")
-                        post(finished, instance: nil, kind: .finished)
-                        post(waiting, instance: nil, kind: .needsYou)
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                        // What `start` does in the app. Without it `post` takes the unsigned path: it plays
+                        // the sound itself and posts nothing, and the two checks below fail.
+                        systemNotificationsWork = granted
+                        // Your own sounds, four seconds apart, so a person listening can tell them apart.
+                        let sounds = (finished: demo.sound(for: .finished), needsYou: demo.sound(for: .needsYou))
+                        print("INFO finished notification, sound \(sounds.finished)")
+                        post(finished, instance: nil, kind: .finished, sound: sounds.finished)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                            print("INFO needs-you notification, sound \(sounds.needsYou)")
+                            post(waiting, instance: nil, kind: .needsYou, sound: sounds.needsYou)
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
                             center.getDeliveredNotifications { delivered in
                                 DispatchQueue.main.async {
                                     let ids = Set(delivered.map(\.request.identifier))
