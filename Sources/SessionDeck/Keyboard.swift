@@ -74,11 +74,12 @@ final class HotKey {
     }
 }
 
-/// Arrow keys, Return and Escape inside the deck, wherever it is shown.
+/// Arrow keys, Return, Escape and, in the classic view, Tab and ⌘1-4 inside the deck, wherever it is shown.
 enum DeckKeys {
     /// Returns true when the key was used (the search field then never sees it).
     static func handle(_ event: NSEvent, store: Store, viewState: DeckViewState, open: (Session) -> Void, close: () -> Void) -> Bool {
         let rows = DeckLayout(store: store, viewState: viewState).rows
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         switch Int(event.keyCode) {
         case kVK_DownArrow:
             move(by: 1, in: rows, viewState: viewState)
@@ -94,8 +95,17 @@ enum DeckKeys {
             } else {
                 close()
             }
+        case kVK_Tab where !store.simpleList:
+            let all = DeckFilter.allCases
+            let index = all.firstIndex(of: viewState.filter) ?? 0
+            let step = flags.contains(.shift) ? all.count - 1 : 1
+            viewState.filter = all[(index + step) % all.count]
+            viewState.selectedId = nil
         default:
-            return false
+            guard !store.simpleList, flags == .command, let digit = event.charactersIgnoringModifiers.flatMap(Int.init),
+                  (1...DeckFilter.allCases.count).contains(digit) else { return false }
+            viewState.filter = DeckFilter.allCases[digit - 1]
+            viewState.selectedId = nil
         }
         return true
     }

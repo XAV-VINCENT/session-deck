@@ -586,6 +586,13 @@ extension NotchController {
         expect("live pulse draws and pulses", inked(pulse) > 50 && pulse.isPulsing, "\(inked(pulse)) px")
 
         let firstRow = DeckLayout(store: store, viewState: viewState).rows.first
+        store.simpleList = false
+        let classic = DeckLayout(store: store, viewState: viewState)
+        expect("classic view: a card per profile", !classic.sections.isEmpty && !classic.rows.isEmpty, "\(classic.sections.count) sections")
+        store.simpleList = true
+        let simple = DeckLayout(store: store, viewState: viewState)
+        expect("simple list: no cards, needs you first",
+               simple.sections.isEmpty && simple.rows.first?.session.priority == 0, "\(simple.sections.count) sections, first \(simple.rows.first?.session.title ?? "none")")
         var tallest: CGFloat = 0
         let steps: [(Double, () -> Void)] = [
             (0.3, {

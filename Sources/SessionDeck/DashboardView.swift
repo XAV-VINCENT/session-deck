@@ -1,16 +1,60 @@
 import AppKit
 import SwiftUI
 
-/// Shared by the notch and the menu bar popover, so both show the same search and selection.
+enum DeckFilter: String, CaseIterable, Identifiable {
+    case needsYou, running, watching, all
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .needsYou: return "Needs you"
+        case .running: return "Running"
+        case .watching: return "Watching"
+        case .all: return "All"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .needsYou: return SessionState.needsYou.color
+        case .running: return SessionState.running.color
+        case .watching: return SessionState.review.color
+        case .all: return .white
+        }
+    }
+
+    func admits(_ session: Session) -> Bool {
+        switch self {
+        case .needsYou: return session.state == .needsYou || session.state == .error
+        case .running: return session.state == .running
+        case .watching: return session.state == .review
+        case .all: return true
+        }
+    }
+}
+
+/// Shared by the notch and the menu bar popover, so both show the same filter, search and selection.
 final class DeckViewState: ObservableObject {
+    @Published var filter: DeckFilter = .all
     @Published var query = ""
     /// The row the arrow keys moved to (the pointer only highlights).
     @Published var selectedId: String?
     /// Bumped to move the keyboard focus into the search field.
     @Published var focusToken = 0
+    @Published var collapsed: Set<String> {
+        didSet { if persist { UserDefaults.standard.set(Array(collapsed), forKey: "collapsedProfiles") } }
+    }
+    private let persist: Bool
 
-    /// `persist: false` for the demo, the pictures and the self-test; kept so they do not change.
-    init(persist: Bool = true) {}
+    /// `persist: false` for the demo, the pictures and the self-test, so they never touch the real preferences.
+    init(persist: Bool = true) {
+        self.persist = persist
+        collapsed = persist ? Set(UserDefaults.standard.stringArray(forKey: "collapsedProfiles") ?? []) : []
+    }
+
+    func toggleCollapsed(_ instanceId: String) {
+        if collapsed.contains(instanceId) { collapsed.remove(instanceId) } else { collapsed.insert(instanceId) }
+    }
 }
 
 /// The deck's own height, summed from its parts: the title bar, the filters, the hairlines, the list at its
@@ -45,26 +89,104 @@ struct DeckRow: Identifiable {
     var id: String { session.id }
 }
 
-/// What the deck shows: one flat list. Sessions that need you come first, then the running ones, then the rest,
-/// newest first inside each. Closed terminal sessions, and idle ones untouched for over an hour, only show
-/// up in a search.
+struct DeckBucket: Identifiable {
+    let title: String
+    let order: Int
+    var rows: [DeckRow]
+    var id: String { title }
+}
+
+struct DeckSection: Identifiable {
+    let instance: Instance
+    let buckets: [DeckBucket]
+    let recentCount: Int
+    /// Terminal sessions whose `claude` process is still running.
+    let openCount: Int
+    let olderHidden: Int
+    let counts: [SessionState: Int]
+    let isCollapsed: Bool
+    var id: String { instance.id }
+    var isEmpty: Bool { buckets.isEmpty }
+}
+
+/// What the deck shows, in order: one section per profile, then the user's sidebar groups.
 /// The keyboard walks `rows`, so it always matches what is on screen.
 struct DeckLayout {
-    let rows: [DeckRow]
+    /// The classic view: one card per profile. Empty in the simple list.
+    let sections: [DeckSection]
+    private let flat: [DeckRow]
+    private let simple: Bool
 
-    var isEmpty: Bool { rows.isEmpty }
+    var rows: [DeckRow] { simple ? flat : sections.filter { !$0.isCollapsed }.flatMap { $0.buckets.flatMap(\.rows) } }
+    var isEmpty: Bool { simple ? flat.isEmpty : sections.allSatisfy(\.isEmpty) }
 
     init(store: Store, viewState: DeckViewState) {
         let query = viewState.query.trimmingCharacters(in: .whitespaces).lowercased()
         let current = store.current
         let titles = Dictionary(current.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
-        let stale = Date().addingTimeInterval(-3600)
-        let shown = current.filter {
-            query.isEmpty ? $0.cli?.isOpen != false && !($0.priority == 2 && $0.lastActivity < stale) : $0.searchText.contains(query)
+        simple = store.simpleList
+        if simple {
+            // One flat list: sessions that need you first, then running, then the rest, newest first inside each.
+            // Closed terminal sessions, and idle ones untouched for over an hour, only show up in a search.
+            let stale = Date().addingTimeInterval(-3600)
+            let shown = current.filter {
+                query.isEmpty ? $0.cli?.isOpen != false && !($0.priority == 2 && $0.lastActivity < stale) : $0.searchText.contains(query)
+            }
+            sections = []
+            flat = shown
+                .sorted { ($0.priority, $1.lastActivity) < ($1.priority, $0.lastActivity) }
+                .map { DeckRow(session: $0, depth: 0, parentTitle: $0.parentId.flatMap { titles[$0] }, isLastChild: true) }
+            return
         }
-        rows = shown
-            .sorted { ($0.priority, $1.lastActivity) < ($1.priority, $0.lastActivity) }
-            .map { DeckRow(session: $0, depth: 0, parentTitle: $0.parentId.flatMap { titles[$0] }, isLastChild: true) }
+        flat = []
+        sections = store.snapshot.instances.compactMap { instance in
+            let mine = current.filter { $0.instanceId == instance.id }
+            let visible = mine.filter { viewState.filter.admits($0) && (query.isEmpty || $0.searchText.contains(query)) }
+            guard !visible.isEmpty || (viewState.filter == .all && query.isEmpty) else { return nil }
+            var counts: [SessionState: Int] = [:]
+            for session in mine { counts[session.state, default: 0] += 1 }
+            return DeckSection(
+                instance: instance,
+                buckets: Self.buckets(visible, titles: titles),
+                recentCount: mine.count,
+                openCount: mine.filter { $0.cli?.isOpen == true }.count,
+                olderHidden: store.showOlder ? 0 : store.olderCount(of: instance.id),
+                counts: counts,
+                isCollapsed: query.isEmpty && viewState.collapsed.contains(instance.id)
+            )
+        }
+    }
+
+    /// Mirrors the sidebar: Pinned, the user's groups in their order, then the rest, newest first.
+    /// Side sessions sit under their parent when the parent is shown too.
+    private static func buckets(_ sessions: [Session], titles: [String: String]) -> [DeckBucket] {
+        let visibleIds = Set(sessions.map(\.id))
+        var children: [String: [Session]] = [:]
+        var roots: [Session] = []
+        for session in sessions.sorted(by: { $0.lastActivity > $1.lastActivity }) {
+            if let parent = session.parentId, visibleIds.contains(parent), parent != session.id {
+                children[parent, default: []].append(session)
+            } else {
+                roots.append(session)
+            }
+        }
+        var buckets: [String: DeckBucket] = [:]
+        for root in roots {
+            let (title, order): (String, Int) = root.isStarred ? ("Pinned", -1)
+                : root.group.map { ($0.name, $0.order) } ?? ("Sessions", 10_000)
+            var rows = [DeckRow(session: root, depth: 0, parentTitle: root.parentId.flatMap { titles[$0] }, isLastChild: true)]
+            appendChildren(of: root.id, depth: 1, children: children, into: &rows)
+            buckets[title, default: DeckBucket(title: title, order: order, rows: [])].rows += rows
+        }
+        return buckets.values.sorted { $0.order == $1.order ? $0.title < $1.title : $0.order < $1.order }
+    }
+
+    private static func appendChildren(of id: String, depth: Int, children: [String: [Session]], into rows: inout [DeckRow]) {
+        guard depth < 4, let kids = children[id] else { return }
+        for (index, child) in kids.enumerated() {
+            rows.append(DeckRow(session: child, depth: depth, parentTitle: nil, isLastChild: index == kids.count - 1))
+            appendChildren(of: child.id, depth: depth + 1, children: children, into: &rows)
+        }
     }
 }
 
@@ -98,6 +220,7 @@ struct DashboardView: View {
         let layout = DeckLayout(store: store, viewState: viewState)
         VStack(spacing: 0) {
             titleBar.addingToDeckHeight()
+            if !store.simpleList { tiles.addingToDeckHeight() }
             Rectangle().fill(Theme.hairline).frame(height: 1).addingToDeckHeight()
             if let prompt = store.prompts.first {
                 PromptCard(prompt: prompt) { store.reply(to: prompt, with: $0) }
@@ -108,21 +231,33 @@ struct DashboardView: View {
             }
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(Array(layout.rows.enumerated()), id: \.element.id) { index, row in
-                            // A hairline where the sessions that need you end and the rest begin.
-                            if index > 0, layout.rows[index - 1].session.priority == 0, row.session.priority > 0 {
-                                Rectangle().fill(Theme.hairline).frame(height: 1).padding(.vertical, 6)
+                    VStack(alignment: .leading, spacing: store.simpleList ? 2 : 10) {
+                        if store.simpleList {
+                            ForEach(Array(layout.rows.enumerated()), id: \.element.id) { index, row in
+                                // A hairline where the sessions that need you end and the rest begin.
+                                if index > 0, layout.rows[index - 1].session.priority == 0, row.session.priority > 0 {
+                                    Rectangle().fill(Theme.hairline).frame(height: 1).padding(.vertical, 6)
+                                }
+                                SessionRow(
+                                    session: row.session,
+                                    depth: row.depth,
+                                    parentTitle: row.parentTitle,
+                                    isLastChild: row.isLastChild,
+                                    selected: row.id == viewState.selectedId,
+                                    onOpen: actions.open
+                                )
+                                .id(row.id)
                             }
-                            SessionRow(
-                                session: row.session,
-                                depth: row.depth,
-                                parentTitle: row.parentTitle,
-                                isLastChild: row.isLastChild,
-                                selected: row.id == viewState.selectedId,
-                                onOpen: actions.open
-                            )
-                            .id(row.id)
+                        } else {
+                            ForEach(layout.sections) { section in
+                                SectionCard(
+                                    section: section,
+                                    selectedId: viewState.selectedId,
+                                    actions: actions,
+                                    toggle: { withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { viewState.toggleCollapsed(section.id) } },
+                                    showOlder: { store.showOlder = true }
+                                )
+                            }
                         }
                         if layout.isEmpty {
                             emptyState
@@ -165,6 +300,24 @@ struct DashboardView: View {
         .frame(height: max(notchSize?.height ?? 46, 30))
     }
 
+    private var tiles: some View {
+        HStack(spacing: 8) {
+            ForEach(Array(DeckFilter.allCases.enumerated()), id: \.element) { index, filter in
+                StatTile(
+                    filter: filter,
+                    shortcut: index + 1,
+                    count: store.current.filter(filter.admits).count,
+                    selected: viewState.filter == filter
+                ) {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { viewState.filter = filter }
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, notchSize == nil ? 0 : 10)
+        .padding(.bottom, 12)
+    }
+
     private var emptyState: some View {
         VStack(spacing: 8) {
             Image(systemName: viewState.query.isEmpty ? "checkmark.seal.fill" : "magnifyingglass")
@@ -173,7 +326,7 @@ struct DashboardView: View {
             Text(viewState.query.isEmpty ? "All clear" : "No session matches “\(viewState.query)”")
                 .font(Theme.rounded(14, .bold))
             if viewState.query.isEmpty {
-                Text("Nothing needs you right now.")
+                Text(store.simpleList ? "Nothing needs you right now." : "Nothing \(viewState.filter.label.lowercased()) right now.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(Theme.text3)
             }
@@ -186,6 +339,7 @@ struct DashboardView: View {
         HStack(spacing: 12) {
             hint(["↑", "↓"], "Select")
             hint(["↩"], "Open")
+            if !store.simpleList { hint(["⇥"], "Filter") }
             hint(["esc"], "Close")
             Spacer()
             if let label = store.hotkey?.label {
@@ -218,6 +372,75 @@ struct DashboardView: View {
 }
 
 // MARK: - Header pieces
+
+private struct StatTile: View {
+    let filter: DeckFilter
+    let shortcut: Int
+    let count: Int
+    let selected: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    icon.frame(width: 12, height: 12)
+                    Text(filter.label)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(selected ? Color.white : Theme.text2)
+                    Spacer(minLength: 0)
+                    Text(verbatim: "⌘\(shortcut)")
+                        .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                        .foregroundStyle(Theme.text4)
+                        .opacity(hovering || selected ? 1 : 0)
+                }
+                Text(verbatim: "\(count)")
+                    .font(Theme.rounded(24, .bold))
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
+                    .foregroundStyle(count == 0 && !selected ? Theme.text4 : .white)
+                    .animation(.spring(response: 0.4, dampingFraction: 0.8), value: count)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(background)
+            .overlay(
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .strokeBorder(selected ? filter.tint.opacity(filter == .all ? 0.3 : 0.6) : Color.white.opacity(0.07), lineWidth: 1)
+            )
+            .shadow(color: selected && filter != .all ? filter.tint.opacity(0.25) : .clear, radius: 10, y: 2)
+            .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+    }
+
+    @ViewBuilder private var icon: some View {
+        switch filter {
+        case .needsYou:
+            if count > 0 { PulsingDot(color: filter.tint, size: 6) } else { Circle().fill(filter.tint.opacity(0.4)).frame(width: 6, height: 6) }
+        case .running:
+            if count > 0 { AgentGlyph(color: filter.tint, size: 12) } else { Circle().stroke(filter.tint.opacity(0.4), lineWidth: 1.5) }
+        case .watching:
+            Image(systemName: "eye.fill").font(.system(size: 9, weight: .bold)).foregroundStyle(filter.tint)
+        case .all:
+            Image(systemName: "square.grid.2x2.fill").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.text2)
+        }
+    }
+
+    private var background: some View {
+        RoundedRectangle(cornerRadius: 13, style: .continuous)
+            .fill(
+                selected
+                    ? AnyShapeStyle(LinearGradient(
+                        colors: [filter.tint.opacity(filter == .all ? 0.16 : 0.34), filter.tint.opacity(filter == .all ? 0.06 : 0.1)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing))
+                    : AnyShapeStyle(Color.white.opacity(hovering ? 0.075 : 0.045))
+            )
+    }
+}
 
 private struct SearchField: View {
     @Binding var text: String
@@ -253,6 +476,7 @@ private struct SettingsMenu: View {
 
     var body: some View {
         Menu {
+            Toggle("Simple list: what needs you first", isOn: $store.simpleList)
             Toggle("Show sessions idle over \(store.recentDays) days", isOn: $store.showOlder)
             Toggle("Notify when a session finishes or needs you", isOn: $store.notifies)
                 // config.json outranks the toggle, so do not offer a switch that cannot move.
@@ -306,6 +530,167 @@ private struct SettingsMenu: View {
         }
         // config.json outranks the menu, as for the toggle above.
         .disabled(store.config.sounds?[kind.configKey] != nil)
+    }
+}
+
+// MARK: - Profile card
+
+private struct SectionCard: View {
+    let section: DeckSection
+    let selectedId: String?
+    let actions: DeckActions
+    let toggle: () -> Void
+    let showOlder: () -> Void
+
+    private var instance: Instance { section.instance }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            header
+            if !section.isCollapsed {
+                if section.isEmpty {
+                    Text(section.olderHidden > 0 ? "No recent sessions" : "No open sessions")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.text3)
+                        .padding(.leading, 42)
+                        .padding(.vertical, 6)
+                }
+                ForEach(section.buckets) { bucket in
+                    BucketHeader(title: bucket.title, count: bucket.rows.count)
+                    ForEach(bucket.rows) { row in
+                        SessionRow(
+                            session: row.session,
+                            depth: row.depth,
+                            parentTitle: row.parentTitle,
+                            isLastChild: row.isLastChild,
+                            selected: row.id == selectedId,
+                            onOpen: actions.open
+                        )
+                        .id(row.id)
+                    }
+                }
+                if section.olderHidden > 0 {
+                    Button(action: showOlder) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "clock.arrow.circlepath").font(.system(size: 9.5))
+                            Text(verbatim: "\(section.olderHidden) older session\(section.olderHidden == 1 ? "" : "s") hidden")
+                            Text("Show").foregroundStyle(Theme.text2)
+                        }
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(Theme.text3)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.leading, 12)
+                    .padding(.top, 6)
+                    .padding(.bottom, 2)
+                }
+            }
+        }
+        .padding(8)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(LinearGradient(colors: [instance.color.opacity(0.11), Color.white.opacity(0.025)], startPoint: .top, endPoint: .bottom))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(LinearGradient(colors: [instance.color.opacity(0.5), instance.color.opacity(0.08)], startPoint: .top, endPoint: .bottom), lineWidth: 1)
+        )
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            ProfileAvatar(instance: instance, size: 26)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(instance.label)
+                    .font(Theme.rounded(13.5, .bold))
+                Text(verbatim: subtitle)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Theme.text3)
+            }
+            Spacer(minLength: 8)
+            ForEach([SessionState.needsYou, .running, .review], id: \.self) { state in
+                if let count = section.counts[state], count > 0 {
+                    HStack(spacing: 4) {
+                        Circle().fill(state.color).frame(width: 6, height: 6)
+                        Text(verbatim: "\(count)").monospacedDigit()
+                    }
+                    .font(Theme.rounded(11, .bold))
+                    .padding(.horizontal, 7)
+                    .frame(height: 20)
+                    .background(Capsule().fill(state.color.opacity(0.16)))
+                    .foregroundStyle(state.color)
+                    .help("\(count) \(state.label.lowercased())")
+                }
+            }
+            if !instance.isTerminal || instance.isRunning {
+                IconButton(
+                    symbol: instance.isRunning ? "macwindow" : "play.fill",
+                    help: instance.isTerminal ? "Show the terminal" : instance.isRunning ? "Show this Claude window" : "Start this Claude profile"
+                ) {
+                    actions.bringToFront(instance)
+                }
+            }
+            Image(systemName: "chevron.down")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(Theme.text3)
+                .rotationEffect(.degrees(section.isCollapsed ? -90 : 0))
+                .frame(width: 16)
+        }
+        .padding(.horizontal, 4)
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: toggle)
+    }
+
+    private var subtitle: String {
+        let sessions = "\(section.recentCount) recent session\(section.recentCount == 1 ? "" : "s")"
+        if instance.isTerminal { return "Claude Code CLI · \(section.openCount) open · \(sessions)" }
+        return instance.isRunning ? sessions : "Not running · \(sessions)"
+    }
+}
+
+private struct IconButton: View {
+    let symbol: String
+    let help: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(hovering ? Color.white : Theme.text2)
+                .frame(width: 22, height: 22)
+                .background(Circle().fill(Color.white.opacity(hovering ? 0.14 : 0.06)))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(help)
+    }
+}
+
+private struct BucketHeader: View {
+    let title: String
+    let count: Int
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if title == "Pinned" {
+                Image(systemName: "pin.fill").font(.system(size: 8.5, weight: .bold))
+            }
+            Text(title.uppercased())
+                .font(.system(size: 9.5, weight: .bold))
+                .tracking(0.9)
+            Text(verbatim: "\(count)")
+                .font(Theme.rounded(9.5, .semibold))
+                .foregroundStyle(Theme.text4)
+            Rectangle().fill(Theme.hairline).frame(height: 1)
+        }
+        .foregroundStyle(Theme.text3)
+        .padding(.leading, 10)
+        .padding(.trailing, 4)
+        .padding(.top, 10)
+        .padding(.bottom, 3)
     }
 }
 

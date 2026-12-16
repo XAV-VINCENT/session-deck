@@ -13,6 +13,10 @@ final class Store: ObservableObject {
     /// Desktop already notifies when a Code session finishes, so a sound on by default would be the
     /// second alert for one event. Terminal sessions get nothing of their own, which is the case this
     /// is worth switching on for.
+    /// One flat list (needs you first), or the classic tiles and a card per profile.
+    @Published var simpleList = UserDefaults.standard.object(forKey: "simpleList") as? Bool ?? true {
+        didSet { if !isDemo { UserDefaults.standard.set(simpleList, forKey: "simpleList") } }
+    }
     @Published var notifies = UserDefaults.standard.object(forKey: "notifies") as? Bool ?? false {
         didSet { if !isDemo { UserDefaults.standard.set(notifies, forKey: "notifies") } }
     }

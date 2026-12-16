@@ -9,6 +9,7 @@ enum Render {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
         let store = CommandLine.arguments.contains("--demo") ? Store(demo: true) : Store()
+        if CommandLine.arguments.contains("--classic") { store.simpleList = false }
         store.loadNow()
         let viewState = DeckViewState(persist: false)
         let actions = DeckActions(open: { _ in }, bringToFront: { _ in })
