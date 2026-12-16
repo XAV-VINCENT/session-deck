@@ -9,7 +9,7 @@ import CoreServices
 enum Opener {
     static func open(_ session: Session, in instance: Instance) {
         if let cli = session.cli {
-            TerminalLauncher.open(cli)
+            TerminalLauncher.open(cli, hints: [session.title, session.project])
         } else {
             deliver(session.deepLink, to: instance)
         }

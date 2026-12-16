@@ -46,7 +46,8 @@ struct DeckRow: Identifiable {
 }
 
 /// What the deck shows: one flat list. Sessions that need you come first, then the running ones, then the rest,
-/// newest first inside each. Closed terminal sessions only show up in a search.
+/// newest first inside each. Closed terminal sessions, and idle ones untouched for over an hour, only show
+/// up in a search.
 /// The keyboard walks `rows`, so it always matches what is on screen.
 struct DeckLayout {
     let rows: [DeckRow]
@@ -57,7 +58,10 @@ struct DeckLayout {
         let query = viewState.query.trimmingCharacters(in: .whitespaces).lowercased()
         let current = store.current
         let titles = Dictionary(current.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
-        let shown = current.filter { query.isEmpty ? $0.cli?.isOpen != false : $0.searchText.contains(query) }
+        let stale = Date().addingTimeInterval(-3600)
+        let shown = current.filter {
+            query.isEmpty ? $0.cli?.isOpen != false && !($0.priority == 2 && $0.lastActivity < stale) : $0.searchText.contains(query)
+        }
         rows = shown
             .sorted { ($0.priority, $1.lastActivity) < ($1.priority, $0.lastActivity) }
             .map { DeckRow(session: $0, depth: 0, parentTitle: $0.parentId.flatMap { titles[$0] }, isLastChild: true) }

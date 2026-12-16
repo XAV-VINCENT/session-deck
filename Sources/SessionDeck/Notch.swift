@@ -161,6 +161,8 @@ final class NotchController {
         }) { monitors.append(monitor) }
         if let monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] _ in
             guard let self, self.model.mode != .collapsed else { return }
+            // A question stays until it is answered; clicking elsewhere (the terminal, say) must not hide it.
+            if case .prompt = self.model.mode { return }
             self.collapse()
         }) { monitors.append(monitor) }
     }
@@ -196,6 +198,7 @@ final class NotchController {
         guard model.mode != .expanded else { return }
         let target = fresh ?? first
         model.promptHeight = PromptCard.height(for: target)
+        deckLog("island shows prompt \(target.id) (\(prompts.count) pending)")
         withAnimation(NotchMotion.peek) { model.mode = .prompt(target.id) }
         panel.ignoresMouseEvents = false
         mountDeck(true)
@@ -419,6 +422,7 @@ struct NotchRootView: View {
                     if let prompt = store.prompts.first(where: { $0.id == id }) {
                         PromptCard(prompt: prompt) { store.reply(to: prompt, with: $0) }
                             .id(prompt.id)
+                            .frame(width: PromptCard.width)
                             .transition(.opacity)
                     }
                 }

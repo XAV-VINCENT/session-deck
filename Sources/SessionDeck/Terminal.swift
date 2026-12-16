@@ -285,16 +285,17 @@ enum TerminalLauncher {
     static var preferred: String?
     static var lastHostBundleId: String?
 
-    static func open(_ cli: CLIInfo) {
+    static func open(_ cli: CLIInfo, hints: [String] = []) {
         if let pid = cli.pid, kill(pid, 0) == 0 {
-            focus(pid)
+            focus(pid, hints: hints)
         } else {
             resume(cli)
         }
     }
 
     /// Fronts the terminal app hosting `pid`; Terminal and iTerm2 also select the tab by its tty.
-    static func focus(_ pid: pid_t) {
+    /// `hints` (the session's title, its project) name the tab in terminals that cannot be asked for one.
+    static func focus(_ pid: pid_t, hints: [String] = []) {
         if let herdr = herdrApp(above: pid) {
             focusHerdr(pid, app: herdr)
             return
@@ -339,6 +340,17 @@ enum TerminalLauncher {
             default:
                 break
             }
+        }
+        if !["com.apple.Terminal", "com.googlecode.iterm2"].contains(app.bundleIdentifier ?? ""), !hints.isEmpty {
+            // The app first, then the tab: pressing in a background app's window can be ignored.
+            Opener.activate(app.processIdentifier)
+            let target = app.processIdentifier
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.3) {
+                if !AXTabFocus.focusTab(of: target, hints: hints), let title = hints.first {
+                    AXTabFocus.cycleToTab(of: target, titled: title)
+                }
+            }
+            return
         }
         Opener.activate(app.processIdentifier)
     }

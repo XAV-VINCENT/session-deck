@@ -12,6 +12,14 @@ enum SessionDeckMain {
         func value(after flag: String) -> String? {
             args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
         }
+        if let bundleId = value(after: "--dump-ax") {
+            guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).first else {
+                print("\(bundleId) is not running")
+                exit(1)
+            }
+            print(AXTabFocus.isTrusted(prompt: true) ? AXTabFocus.dump(pid: app.processIdentifier) : "Accessibility is not allowed for this process")
+            exit(0)
+        }
         if args.contains("--hook") {
             HookBridge.runClient()
         }
