@@ -8,7 +8,7 @@ enum Render {
         NSApp.setActivationPolicy(.prohibited)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
-        let store = Store()
+        let store = CommandLine.arguments.contains("--demo") ? Store(demo: true) : Store()
         store.loadNow()
         let viewState = DeckViewState(persist: false)
         let actions = DeckActions(open: { _ in }, bringToFront: { _ in })

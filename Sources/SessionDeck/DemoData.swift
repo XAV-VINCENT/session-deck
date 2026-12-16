@@ -76,7 +76,7 @@ enum DemoData {
             id: sessionId, instanceId: Instance.cliId, title: title, project: project, cwd: "/tmp/\(project)",
             branch: branch, lastActivity: last, detail: detail, state: state, liveStatus: nil, isStarred: false,
             parentId: nil, pullRequests: [], group: pid == nil ? CLIScanner.closedGroup : CLIScanner.openGroup,
-            cli: CLIInfo(sessionId: sessionId, cwd: "/tmp/\(project)", pid: pid, hostBundleId: nil)
+            cli: CLIInfo(sessionId: sessionId, cwd: "/tmp/\(project)", pid: pid, hostBundleId: nil, hostName: "Warp")
         )
     }
 
