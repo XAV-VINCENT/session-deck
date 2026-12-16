@@ -9,6 +9,8 @@ struct CLIInfo: Hashable {
     let pid: pid_t?
     /// The app hosting that process, such as `dev.warp.Warp-Stable`.
     let hostBundleId: String?
+    /// The terminal app's name as the user sees it ("Warp", "Herdr", "iTerm2").
+    var hostName: String? = nil
 
     var isOpen: Bool { pid != nil }
     var resumeCommand: String { "claude --resume \(sessionId)" }
@@ -32,6 +34,7 @@ final class CLIScanner {
         let waitingFor: String?
         let updatedAt: Date
         let hostBundleId: String?
+        let hostName: String?
     }
 
     private struct Head {
@@ -45,6 +48,7 @@ final class CLIScanner {
         var aiTitle: String?
         var lastPrompt: String?
         var lastReply: String?
+        var lastTool: String?
         var branch: String?
         var cwd: String?
     }
@@ -122,6 +126,7 @@ final class CLIScanner {
                   let pid = (json["pid"] as? NSNumber)?.int32Value,
                   kill(pid, 0) == 0 else { continue }
             let named = (json["nameSource"] as? String) == "user"
+            let host = TerminalLauncher.hostApp(of: pid)
             result[sessionId] = Live(
                 pid: pid,
                 sessionId: sessionId,
@@ -130,7 +135,8 @@ final class CLIScanner {
                 status: json["status"] as? String ?? "idle",
                 waitingFor: json["waitingFor"] as? String,
                 updatedAt: Date(millis: json["updatedAt"]) ?? .distantPast,
-                hostBundleId: TerminalLauncher.hostApp(of: pid)?.bundleIdentifier
+                hostBundleId: host?.bundleIdentifier,
+                hostName: host?.localizedName
             )
         }
         return result
@@ -143,7 +149,7 @@ final class CLIScanner {
         switch live?.status {
         case "busy", "working", "running":
             state = .running
-            detail = tail.lastPrompt.map { "Working… (you asked: \($0))" } ?? "Working…"
+            detail = tail.lastPrompt.map { "You: \($0)" } ?? "Working…"
         case let status? where status != "idle":
             state = .needsYou
             detail = "Waiting for you: \(live?.waitingFor ?? status)"
@@ -167,7 +173,8 @@ final class CLIScanner {
             parentId: nil,
             pullRequests: [],
             group: live == nil ? Self.closedGroup : Self.openGroup,
-            cli: CLIInfo(sessionId: id, cwd: cwd, pid: live?.pid, hostBundleId: live?.hostBundleId)
+            cli: CLIInfo(sessionId: id, cwd: cwd, pid: live?.pid, hostBundleId: live?.hostBundleId, hostName: live?.hostName),
+            activity: state == .running ? tail.lastTool : nil
         )
     }
 
@@ -210,6 +217,7 @@ final class CLIScanner {
             case "ai-title": tail.aiTitle = (line["aiTitle"] as? String)?.nonEmpty ?? tail.aiTitle
             case "last-prompt": tail.lastPrompt = (line["lastPrompt"] as? String).flatMap(Self.cleanPrompt).map { String($0.prefix(120)) } ?? tail.lastPrompt
             case "assistant":
+                tail.lastTool = Self.activity(of: line["message"]) ?? tail.lastTool
                 if let reply = Self.text(of: line["message"])?.split(separator: "\n").first.map(String.init)?.nonEmpty {
                     tail.lastReply = String(reply.prefix(160))
                 }
@@ -233,6 +241,27 @@ final class CLIScanner {
         var chunks = data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: true)
         if start > 0, !chunks.isEmpty { chunks.removeFirst() }
         return chunks.compactMap { try? JSONSerialization.jsonObject(with: Data($0)) as? [String: Any] }
+    }
+
+    /// "Editing middleware.ts", from the last tool call in an assistant message.
+    private static func activity(of message: Any?) -> String? {
+        guard let blocks = (message as? [String: Any])?["content"] as? [[String: Any]],
+              let use = blocks.last(where: { $0["type"] as? String == "tool_use" }),
+              let name = use["name"] as? String else { return nil }
+        let input = use["input"] as? [String: Any] ?? [:]
+        let file = (input["file_path"] as? String ?? input["notebook_path"] as? String).map { URL(fileURLWithPath: $0).lastPathComponent }
+        switch name {
+        case "Edit", "MultiEdit", "NotebookEdit": return "Editing \(file ?? "a file")"
+        case "Write": return "Writing \(file ?? "a file")"
+        case "Read": return "Reading \(file ?? "a file")"
+        case "Bash":
+            let command = (input["command"] as? String)?.split(separator: "\n").first.map(String.init) ?? ""
+            return command.isEmpty ? "Running a command" : "Running \(String(command.prefix(48)))"
+        case "Grep", "Glob": return "Searching the code"
+        case "Task", "Agent": return "Running a sub-agent"
+        case "WebFetch", "WebSearch": return "Searching the web"
+        default: return name.hasPrefix("mcp__") ? "Using \(name.split(separator: "_").last.map(String.init) ?? name)" : "Using \(name)"
+        }
     }
 
     private static func text(of message: Any?) -> String? {
@@ -266,6 +295,10 @@ enum TerminalLauncher {
 
     /// Fronts the terminal app hosting `pid`; Terminal and iTerm2 also select the tab by its tty.
     static func focus(_ pid: pid_t) {
+        if let herdr = herdrApp(above: pid) {
+            focusHerdr(pid, app: herdr)
+            return
+        }
         guard let app = hostApp(of: pid) else {
             deckLog("no terminal app found above pid \(pid)")
             return
@@ -370,10 +403,76 @@ enum TerminalLauncher {
             if let app = NSRunningApplication(processIdentifier: current), app.activationPolicy == .regular {
                 return app
             }
-            guard let parent = processInfo(current)?.kp_eproc.e_ppid, parent > 1 else { return nil }
+            guard let parent = processInfo(current)?.kp_eproc.e_ppid, parent > 1 else { return herdrApp(above: pid) }
             current = parent
         }
-        return nil
+        return herdrApp(above: pid)
+    }
+
+    // MARK: - Herdr
+
+    /// Herdr runs its terminals under the `herdr-core` daemon, which has no window, so the walk up from `claude`
+    /// never reaches an app. The app is `Herdr.app`, found when a `herdr-core` process sits above `pid`.
+    static func herdrApp(above pid: pid_t) -> NSRunningApplication? {
+        guard ancestors(of: pid).contains(where: { executablePath(of: $0).contains("/herdr-core") }) else { return nil }
+        return NSWorkspace.shared.runningApplications.first { $0.bundleURL?.lastPathComponent == "Herdr.app" }
+    }
+
+    /// Asks Herdr to focus the terminal that runs `pid`: `pane.focus` also shows its space and tab.
+    private static func focusHerdr(_ pid: pid_t, app: NSRunningApplication) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let chain = Set([pid] + ancestors(of: pid))
+            let hc = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/hc").path
+            var address: String?
+            if let list = runTool(hc, ["ls", "--json"]) as? [String: Any] {
+                for terminal in list["terminals"] as? [[String: Any]] ?? [] {
+                    guard let candidate = terminal["address"] as? String,
+                          let detail = runTool(hc, ["get", candidate]) as? [String: Any] else { continue }
+                    let foreground = (detail["foreground"] as? [String: Any])?["pid"] as? NSNumber
+                    let shell = detail["pid"] as? NSNumber
+                    if [foreground, shell].contains(where: { $0.map { chain.contains($0.int32Value) } ?? false }) {
+                        address = candidate
+                        break
+                    }
+                }
+            }
+            deckLog("focus terminal session pid \(pid) in Herdr on \(address ?? "no terminal")")
+            if let address, let executable = app.executableURL?.path {
+                _ = runTool(executable, ["do", "pane.focus", "--terminal", address])
+            }
+            DispatchQueue.main.async { Opener.activate(app.processIdentifier) }
+        }
+    }
+
+    /// Runs a command line tool and parses its JSON output; nil when it is missing, fails or prints something else.
+    private static func runTool(_ path: String, _ arguments: [String]) -> Any? {
+        guard FileManager.default.isExecutableFile(atPath: path) else { return nil }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = arguments
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return nil }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return process.terminationStatus == 0 ? try? JSONSerialization.jsonObject(with: data) : nil
+    }
+
+    private static func ancestors(of pid: pid_t) -> [pid_t] {
+        var result: [pid_t] = []
+        var current = pid
+        for _ in 0..<32 {
+            guard let parent = processInfo(current)?.kp_eproc.e_ppid, parent > 1 else { break }
+            result.append(parent)
+            current = parent
+        }
+        return result
+    }
+
+    private static func executablePath(of pid: pid_t) -> String {
+        var buffer = [CChar](repeating: 0, count: 4096)
+        return proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 ? String(cString: buffer) : ""
     }
 
     static func ttyName(of pid: pid_t) -> String? {

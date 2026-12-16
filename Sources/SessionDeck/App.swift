@@ -12,6 +12,9 @@ enum SessionDeckMain {
         func value(after flag: String) -> String? {
             args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
         }
+        if args.contains("--hook") {
+            HookBridge.runClient()
+        }
         if args.contains("--dump") {
             print(Store().dump())
             return
@@ -36,6 +39,9 @@ enum SessionDeckMain {
         }
         if args.contains("--selftest-notch") {
             NotchController.runSelfTest()
+        }
+        if args.contains("--selftest-hook") {
+            HookBridge.runSelfTest()
         }
         if args.contains("--selftest-notify") {
             Notifier.runSelfTest()
@@ -223,7 +229,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func updateStatusTitle() {
         let current = store.current
         let running = current.filter { $0.state == .running }.count
-        let needsYou = current.filter(DeckFilter.needsYou.admits).count
+        let needsYou = current.filter(\.needsAttention).count
         let title = NSMutableAttributedString()
         let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
         func part(_ count: Int, _ color: NSColor) {

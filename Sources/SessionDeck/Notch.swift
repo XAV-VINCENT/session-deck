@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Carbon.HIToolbox
 import SwiftUI
 
@@ -6,6 +7,8 @@ final class NotchModel: ObservableObject {
     enum Mode: Equatable {
         case collapsed
         case peek(String)
+        /// A question from Claude, by prompt id: stays until answered, dismissed or replaced.
+        case prompt(String)
         case expanded
     }
 
@@ -18,9 +21,11 @@ final class NotchModel: ObservableObject {
     static let wing: CGFloat = 40
     /// The deck's width, and the tallest the island may get. Its height follows the list: `expandedHeight`.
     static let expandedSize = CGSize(width: 680, height: 620)
-    /// Title bar, filters and footer come to about 180pt, so under this there is no list left to shorten.
-    static let minExpandedHeight: CGFloat = 220
+    /// Title bar and footer come to about 80pt, so under this there is no list left to shorten.
+    static let minExpandedHeight: CGFloat = 120
     static let peekSize = CGSize(width: 500, height: 74)
+    /// The card below the camera for the current prompt.
+    @Published var promptHeight: CGFloat = 200
 
     /// How tall the open island is right now: what the list measured, clamped. The panel keeps its full size,
     /// so a shorter deck moves the shape only, never the window.
@@ -36,6 +41,7 @@ final class NotchModel: ObservableObject {
         switch mode {
         case .collapsed: return collapsedSize
         case .peek: return CGSize(width: max(collapsedSize.width, Self.peekSize.width), height: notchSize.height + Self.peekSize.height)
+        case .prompt: return CGSize(width: PromptCard.width, height: notchSize.height + promptHeight)
         case .expanded: return CGSize(width: Self.expandedSize.width, height: expandedHeight)
         }
     }
@@ -52,7 +58,7 @@ final class NotchModel: ObservableObject {
     var cornerRadius: CGFloat {
         switch mode {
         case .collapsed: return 10
-        case .peek: return 22
+        case .peek, .prompt: return 22
         case .expanded: return 28
         }
     }
@@ -95,6 +101,8 @@ final class NotchController {
     private var pointerInside = false
     private var lastPointer = NSPoint.zero
     private var unmountWork: DispatchWorkItem?
+    private var promptWatch: AnyCancellable?
+    private var shownPrompts = Set<String>()
     /// Opened with the shortcut: stays open until Escape, the shortcut again, a click outside or an open.
     private var openedByKeyboard = false
     /// Gets the keyboard back when the deck closes without opening anything.
@@ -140,6 +148,7 @@ final class NotchController {
         }) { monitors.append(monitor) }
         placeOnScreen()
         panel.orderFrontRegardless()
+        promptWatch = store.$prompts.receive(on: DispatchQueue.main).sink { [weak self] prompts in self?.promptsChanged(prompts) }
         guard watchesPointer else { return }
         // Pointer position, not SwiftUI hover: hover tracking can stay silent while this background app is inactive.
         let moves: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged]
@@ -170,7 +179,51 @@ final class NotchController {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.viewState.focusToken += 1 }
     }
 
+    /// A new question pops the island open on its card; when the last one is answered the island closes.
+    private func promptsChanged(_ prompts: [PendingPrompt]) {
+        guard let first = prompts.first else {
+            if case .prompt = model.mode { collapse() }
+            shownPrompts.removeAll()
+            return
+        }
+        model.promptHeight = PromptCard.height(for: first)
+        let fresh = prompts.first { !shownPrompts.contains($0.id) }
+        shownPrompts.formUnion(prompts.map(\.id))
+        if case .prompt(let id) = model.mode, prompts.contains(where: { $0.id == id }) { return }
+        var inPromptMode = false
+        if case .prompt = model.mode { inPromptMode = true }
+        guard fresh != nil || inPromptMode else { return }
+        guard model.mode != .expanded else { return }
+        let target = fresh ?? first
+        model.promptHeight = PromptCard.height(for: target)
+        withAnimation(NotchMotion.peek) { model.mode = .prompt(target.id) }
+        panel.ignoresMouseEvents = false
+        mountDeck(true)
+    }
+
+    /// ⌘Y / ⌘N on a permission request, ⌘1… on a single choice question.
+    private func handlePromptKey(_ event: NSEvent) -> Bool {
+        guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+              let prompt = promptOnScreen, let key = event.charactersIgnoringModifiers?.lowercased() else { return false }
+        switch prompt.kind {
+        case .permission:
+            guard key == "y" || key == "n" else { return false }
+            store.reply(to: prompt, with: prompt.permissionReply(allow: key == "y"))
+            return true
+        case .questions:
+            guard let question = PromptCard.answersByKey(prompt), let number = Int(key), (1...question.options.count).contains(number) else { return false }
+            store.reply(to: prompt, with: prompt.answerReply([question.text: question.options[number - 1].label]))
+            return true
+        }
+    }
+
+    private var promptOnScreen: PendingPrompt? {
+        if case .prompt(let id) = model.mode { return store.prompts.first { $0.id == id } }
+        return model.mode == .expanded ? store.prompts.first : nil
+    }
+
     func handleKey(_ event: NSEvent) -> Bool {
+        if handlePromptKey(event) { return true }
         guard model.mode == .expanded else { return false }
         return DeckKeys.handle(event, store: store, viewState: viewState, open: { [weak self] session in
             self?.open(session)
@@ -244,6 +297,7 @@ final class NotchController {
 
     private func hoverChanged(_ inside: Bool) {
         hoverWork?.cancel()
+        if case .prompt = model.mode { return }
         if inside {
             collapseWork?.cancel()
             guard model.mode != .expanded else { return }
@@ -359,6 +413,15 @@ struct NotchRootView: View {
                             .transition(.opacity.combined(with: .move(edge: .top)))
                     }
                 }
+            case .prompt(let id):
+                VStack(spacing: 0) {
+                    Color.clear.frame(height: model.notchSize.height)
+                    if let prompt = store.prompts.first(where: { $0.id == id }) {
+                        PromptCard(prompt: prompt) { store.reply(to: prompt, with: $0) }
+                            .id(prompt.id)
+                            .transition(.opacity)
+                    }
+                }
             case .expanded:
                 EmptyView()
             }
@@ -379,12 +442,11 @@ struct NotchWings: View {
     var body: some View {
         let current = store.current
         let running = current.filter { $0.state == .running }.count
-        let needsYou = current.filter(DeckFilter.needsYou.admits).count
+        let needsYou = current.filter(\.needsAttention).count
         return HStack(spacing: 0) {
             HStack(spacing: 5) {
                 if running > 0 {
-                    GradientSpinner(color: SessionState.running.color, lineWidth: 2.2)
-                        .frame(width: 14, height: 14)
+                    AgentGlyph(color: SessionState.running.color, size: 16)
                     Text(verbatim: "\(running)")
                         .contentTransition(.numericText())
                 }
@@ -528,10 +590,6 @@ extension NotchController {
                 expect("deck opened by shortcut ignores the pointer leaving", controller.model.mode == .expanded)
                 key(kVK_DownArrow)
                 expect("down arrow selects the first row", viewState.selectedId != nil && viewState.selectedId == firstRow?.id, viewState.selectedId ?? "nil")
-                key(kVK_Tab)
-                expect("tab moves to the next filter", viewState.filter == .needsYou, "\(viewState.filter)")
-                viewState.filter = .all
-                key(kVK_DownArrow)
                 key(kVK_Return)
                 expect("return opens the selected session", opened?.id == firstRow?.id, opened?.title ?? "nothing opened")
             }),
@@ -542,7 +600,6 @@ extension NotchController {
             // The island is only as tall as the list. Every demo filter still overflows the cap, so the
             // short case is a search that leaves one session; the panel behind it must not move either way.
             (0.8, {
-                viewState.filter = .all
                 viewState.query = ""
             }),
             (0.8, {
@@ -571,7 +628,6 @@ extension NotchController {
             (0.5, {
                 expect("the deck is shut before the shrink case, so the reopen is a hover",
                        controller.model.mode == .collapsed, "\(controller.model.mode)")
-                viewState.filter = .all
                 viewState.query = ""
                 controller.pointerMoved(to: top)
             }),

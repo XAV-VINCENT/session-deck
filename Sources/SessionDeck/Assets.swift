@@ -82,7 +82,6 @@ enum Assets {
 
         // The Terminal card: profiles folded, terminal sessions open.
         let folded = DeckViewState(persist: false)
-        folded.collapsed = Set(store.snapshot.instances.filter { !$0.isTerminal }.map(\.id))
         let terminalDeck = render(
             DashboardView(store: store, viewState: folded, actions: actions)
                 .frame(width: 640, height: 600)
@@ -118,7 +117,7 @@ enum Assets {
 
         var body: some View {
             let running = store.current.filter { $0.state == .running }.count
-            let needsYou = store.current.filter(DeckFilter.needsYou.admits).count
+            let needsYou = store.current.filter(\.needsAttention).count
             ZStack(alignment: .top) {
                 HStack(spacing: 20) {
                     Image(systemName: "apple.logo").font(.system(size: 14, weight: .semibold))
@@ -385,10 +384,8 @@ extension Assets {
         }
         shoot(1.2) { _ in
             viewState.selectedId = nil
-            viewState.filter = .needsYou
         }
         shoot(0.45) { t in frame.progress = 1 - spring(t, response: 0.32, damping: 0.9) }
-        viewState.filter = .all
         shoot(0.6) { _ in frame.progress = 0 }
         frame.target = .peek(peekSession)
         shoot(0.55) { t in frame.progress = spring(t, response: 0.42, damping: 0.72) }

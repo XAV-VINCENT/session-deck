@@ -65,6 +65,9 @@ final class Store: ObservableObject {
     private let queue = DispatchQueue(label: "session-deck.scan", qos: .utility)
     private var parsed: [String: (modified: Date, session: RawSession?)] = [:]
     private let cli = CLIScanner()
+    private let bridge = HookBridge()
+    /// Questions and permission requests Claude Code is waiting on, answered from the island.
+    @Published private(set) var prompts: [PendingPrompt] = []
     private let unread = UnreadReader()
     /// Unread sessions opened from the deck, with when: shown as read until Claude Desktop saves its own
     /// change (up to a minute later) or the session moves again. Only touched on `queue`.
@@ -84,8 +87,15 @@ final class Store: ObservableObject {
             timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.loadNow() }
             return
         }
+        bridge.onChange = { [weak self] prompts in self?.prompts = prompts }
+        bridge.start()
         scan()
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.scan() }
+    }
+
+    /// Sends the hook's reply (nil: let Claude Code ask in its terminal).
+    func reply(to prompt: PendingPrompt, with data: Data?) {
+        bridge.answer(prompt.id, reply: data)
     }
 
     /// The shortcut may have changed.
