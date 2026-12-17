@@ -48,7 +48,7 @@ struct StatusBadge: View {
         ZStack {
             switch state {
             case .running:
-                GradientSpinner(color: state.color, lineWidth: max(1.6, size * 0.13))
+                AgentGlyph(color: state.color, size: size)
             case .needsYou:
                 PulsingDot(color: state.color, size: size * 0.5)
             case .error:
@@ -99,6 +99,125 @@ struct GradientSpinner: View {
             .padding(lineWidth / 2)
         } else {
             LayerSpinner(color: NSColor(color), lineWidth: lineWidth)
+        }
+    }
+}
+
+/// The running state's icon: a small creature that hops while its agent works, eyes drifting side to side.
+/// Core Animation like `GradientSpinner`; with a `deckClock` the pose comes from that clock.
+struct AgentGlyph: View {
+    let color: Color
+    var size: CGFloat = 16
+    @Environment(\.deckClock) private var clock
+
+    var body: some View {
+        if let clock {
+            let time = clock.timeIntervalSinceReferenceDate
+            let hop = abs(sin(time.truncatingRemainder(dividingBy: 0.76) / 0.76 * .pi))
+            let look = sin(time.truncatingRemainder(dividingBy: 2.4) / 2.4 * 2 * .pi)
+            let bodySize = size * 0.7
+            ZStack {
+                Capsule().fill(color.opacity(0.3))
+                    .frame(width: size * 0.5 * (1 - hop * 0.3), height: size * 0.1)
+                    .offset(y: size * 0.4)
+                RoundedRectangle(cornerRadius: bodySize * 0.3, style: .continuous).fill(color)
+                    .frame(width: bodySize, height: bodySize * 0.9)
+                    .overlay {
+                        HStack(spacing: bodySize * 0.22) {
+                            Capsule().frame(width: bodySize * 0.16, height: bodySize * 0.26)
+                            Capsule().frame(width: bodySize * 0.16, height: bodySize * 0.26)
+                        }
+                        .foregroundStyle(.black.opacity(0.85))
+                        .offset(x: look * bodySize * 0.07, y: -bodySize * 0.04)
+                    }
+                    .offset(y: -hop * size * 0.14 + size * 0.02)
+            }
+            .frame(width: size, height: size)
+        } else {
+            LayerGlyph(color: NSColor(color)).frame(width: size, height: size)
+        }
+    }
+}
+
+private struct LayerGlyph: NSViewRepresentable {
+    let color: NSColor
+
+    func makeNSView(context: Context) -> GlyphLayerView { GlyphLayerView() }
+    func updateNSView(_ view: GlyphLayerView, context: Context) { view.configure(color: color) }
+}
+
+final class GlyphLayerView: NSView {
+    private let floorShadow = CALayer()
+    private let creature = CALayer()
+    private let body = CALayer()
+    private let eyes = [CALayer(), CALayer()]
+    private var color = NSColor.white
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.addSublayer(floorShadow)
+        layer?.addSublayer(creature)
+        creature.addSublayer(body)
+        for eye in eyes { body.addSublayer(eye) }
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func configure(color: NSColor) {
+        self.color = color
+        needsLayout = true
+    }
+
+    var isHopping: Bool { creature.animation(forKey: "hop") != nil }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let size = min(bounds.width, bounds.height)
+        let bodySize = size * 0.7
+        floorShadow.bounds = CGRect(x: 0, y: 0, width: size * 0.5, height: size * 0.1)
+        floorShadow.position = CGPoint(x: bounds.midX, y: size * 0.1)
+        floorShadow.cornerRadius = size * 0.05
+        floorShadow.backgroundColor = color.withAlphaComponent(0.3).cgColor
+        creature.frame = bounds
+        body.frame = CGRect(x: (bounds.width - bodySize) / 2, y: size * 0.2, width: bodySize, height: bodySize * 0.9)
+        body.cornerRadius = bodySize * 0.3
+        body.backgroundColor = color.cgColor
+        let eyeWidth = bodySize * 0.16
+        for (index, eye) in eyes.enumerated() {
+            eye.bounds = CGRect(x: 0, y: 0, width: eyeWidth, height: bodySize * 0.26)
+            eye.position = CGPoint(x: body.bounds.midX + (index == 0 ? -1 : 1) * (bodySize * 0.11 + eyeWidth / 2), y: body.bounds.height * 0.52)
+            eye.cornerRadius = eyeWidth / 2
+            eye.backgroundColor = NSColor.black.withAlphaComponent(0.85).cgColor
+        }
+        CATransaction.commit()
+        hop()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        hop()
+    }
+
+    private func hop() {
+        guard creature.animation(forKey: "hop") == nil else { return }
+        func loop(_ keyPath: String, from: Double, to: Double, duration: CFTimeInterval) -> CABasicAnimation {
+            let animation = CABasicAnimation(keyPath: keyPath)
+            animation.fromValue = from
+            animation.toValue = to
+            animation.duration = duration
+            animation.autoreverses = true
+            animation.repeatCount = .infinity
+            animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            return animation
+        }
+        let size = min(bounds.width, bounds.height)
+        creature.add(loop("transform.translation.y", from: 0, to: size * 0.14, duration: 0.38), forKey: "hop")
+        floorShadow.add(loop("transform.scale.x", from: 1, to: 0.7, duration: 0.38), forKey: "squash")
+        for eye in eyes {
+            eye.add(loop("transform.translation.x", from: -size * 0.05, to: size * 0.05, duration: 1.2), forKey: "look")
         }
     }
 }

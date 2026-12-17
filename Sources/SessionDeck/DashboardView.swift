@@ -112,15 +112,33 @@ struct DeckSection: Identifiable {
 /// What the deck shows, in order: one section per profile, then the user's sidebar groups.
 /// The keyboard walks `rows`, so it always matches what is on screen.
 struct DeckLayout {
+    /// The classic view: one card per profile. Empty in the simple list.
     let sections: [DeckSection]
+    private let flat: [DeckRow]
+    private let simple: Bool
 
-    var rows: [DeckRow] { sections.filter { !$0.isCollapsed }.flatMap { $0.buckets.flatMap(\.rows) } }
-    var isEmpty: Bool { sections.allSatisfy(\.isEmpty) }
+    var rows: [DeckRow] { simple ? flat : sections.filter { !$0.isCollapsed }.flatMap { $0.buckets.flatMap(\.rows) } }
+    var isEmpty: Bool { simple ? flat.isEmpty : sections.allSatisfy(\.isEmpty) }
 
     init(store: Store, viewState: DeckViewState) {
         let query = viewState.query.trimmingCharacters(in: .whitespaces).lowercased()
         let current = store.current
         let titles = Dictionary(current.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
+        simple = store.simpleList
+        if simple {
+            // One flat list: sessions that need you first, then running, then the rest, newest first inside each.
+            // Closed terminal sessions, and idle ones untouched for over an hour, only show up in a search.
+            let stale = Date().addingTimeInterval(-3600)
+            let shown = current.filter {
+                query.isEmpty ? $0.cli?.isOpen != false && !($0.priority == 2 && $0.lastActivity < stale) : $0.searchText.contains(query)
+            }
+            sections = []
+            flat = shown
+                .sorted { ($0.priority, $1.lastActivity) < ($1.priority, $0.lastActivity) }
+                .map { DeckRow(session: $0, depth: 0, parentTitle: $0.parentId.flatMap { titles[$0] }, isLastChild: true) }
+            return
+        }
+        flat = []
         sections = store.snapshot.instances.compactMap { instance in
             let mine = current.filter { $0.instanceId == instance.id }
             let visible = mine.filter { viewState.filter.admits($0) && (query.isEmpty || $0.searchText.contains(query)) }
@@ -172,6 +190,19 @@ struct DeckLayout {
     }
 }
 
+extension Session {
+    var needsAttention: Bool { state == .needsYou || state == .error }
+
+    /// 0 needs you, 1 running, 2 the rest: the order of the deck.
+    var priority: Int {
+        switch state {
+        case .needsYou, .error: return 0
+        case .running: return 1
+        default: return 2
+        }
+    }
+}
+
 // MARK: - Deck
 
 struct DashboardView: View {
@@ -189,19 +220,44 @@ struct DashboardView: View {
         let layout = DeckLayout(store: store, viewState: viewState)
         VStack(spacing: 0) {
             titleBar.addingToDeckHeight()
-            tiles.addingToDeckHeight()
+            if !store.simpleList { tiles.addingToDeckHeight() }
             Rectangle().fill(Theme.hairline).frame(height: 1).addingToDeckHeight()
+            if let prompt = store.prompts.first {
+                PromptCard(prompt: prompt) { store.reply(to: prompt, with: $0) }
+                    .id(prompt.id)
+                    .frame(height: PromptCard.height(for: prompt))
+                    .addingToDeckHeight()
+                Rectangle().fill(Theme.hairline).frame(height: 1).addingToDeckHeight()
+            }
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(layout.sections) { section in
-                            SectionCard(
-                                section: section,
-                                selectedId: viewState.selectedId,
-                                actions: actions,
-                                toggle: { withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { viewState.toggleCollapsed(section.id) } },
-                                showOlder: { store.showOlder = true }
-                            )
+                    VStack(alignment: .leading, spacing: store.simpleList ? 2 : 10) {
+                        if store.simpleList {
+                            ForEach(Array(layout.rows.enumerated()), id: \.element.id) { index, row in
+                                // A hairline where the sessions that need you end and the rest begin.
+                                if index > 0, layout.rows[index - 1].session.priority == 0, row.session.priority > 0 {
+                                    Rectangle().fill(Theme.hairline).frame(height: 1).padding(.vertical, 6)
+                                }
+                                SessionRow(
+                                    session: row.session,
+                                    depth: row.depth,
+                                    parentTitle: row.parentTitle,
+                                    isLastChild: row.isLastChild,
+                                    selected: row.id == viewState.selectedId,
+                                    onOpen: actions.open
+                                )
+                                .id(row.id)
+                            }
+                        } else {
+                            ForEach(layout.sections) { section in
+                                SectionCard(
+                                    section: section,
+                                    selectedId: viewState.selectedId,
+                                    actions: actions,
+                                    toggle: { withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { viewState.toggleCollapsed(section.id) } },
+                                    showOlder: { store.showOlder = true }
+                                )
+                            }
                         }
                         if layout.isEmpty {
                             emptyState
@@ -270,7 +326,7 @@ struct DashboardView: View {
             Text(viewState.query.isEmpty ? "All clear" : "No session matches “\(viewState.query)”")
                 .font(Theme.rounded(14, .bold))
             if viewState.query.isEmpty {
-                Text("Nothing \(viewState.filter.label.lowercased()) right now.")
+                Text(store.simpleList ? "Nothing needs you right now." : "Nothing \(viewState.filter.label.lowercased()) right now.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(Theme.text3)
             }
@@ -283,7 +339,7 @@ struct DashboardView: View {
         HStack(spacing: 12) {
             hint(["↑", "↓"], "Select")
             hint(["↩"], "Open")
-            hint(["⇥"], "Filter")
+            if !store.simpleList { hint(["⇥"], "Filter") }
             hint(["esc"], "Close")
             Spacer()
             if let label = store.hotkey?.label {
@@ -366,7 +422,7 @@ private struct StatTile: View {
         case .needsYou:
             if count > 0 { PulsingDot(color: filter.tint, size: 6) } else { Circle().fill(filter.tint.opacity(0.4)).frame(width: 6, height: 6) }
         case .running:
-            if count > 0 { GradientSpinner(color: filter.tint, lineWidth: 1.8) } else { Circle().stroke(filter.tint.opacity(0.4), lineWidth: 1.5) }
+            if count > 0 { AgentGlyph(color: filter.tint, size: 12) } else { Circle().stroke(filter.tint.opacity(0.4), lineWidth: 1.5) }
         case .watching:
             Image(systemName: "eye.fill").font(.system(size: 9, weight: .bold)).foregroundStyle(filter.tint)
         case .all:
@@ -420,6 +476,7 @@ private struct SettingsMenu: View {
 
     var body: some View {
         Menu {
+            Toggle("Simple list: what needs you first", isOn: $store.simpleList)
             Toggle("Show sessions idle over \(store.recentDays) days", isOn: $store.showOlder)
             Toggle("Notify when a session finishes or needs you", isOn: $store.notifies)
                 // config.json outranks the toggle, so do not offer a switch that cannot move.
@@ -434,6 +491,11 @@ private struct SettingsMenu: View {
                 Text("Open from anywhere: \(label)")
             }
             Divider()
+            if HookInstaller.isInstalled {
+                Button("Stop answering from the island") { HookSetup.remove() }
+            } else {
+                Button("Answer Claude from the island…") { HookSetup.offer() }
+            }
             Button("Edit config…") {
                 DeckConfig.ensureFileExists()
                 NSWorkspace.shared.open(DeckConfig.fileURL)
@@ -645,6 +707,11 @@ struct SessionRow: View {
 
     private static let indent: CGFloat = 20
 
+    /// An open terminal session that finished a moment ago: the row to jump to.
+    private var justFinished: Bool {
+        session.cli?.isOpen == true && session.state == .idle && -session.lastActivity.timeIntervalSinceNow < 900
+    }
+
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             StatusBadge(state: session.state, size: 16)
@@ -664,6 +731,16 @@ struct SessionRow: View {
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if let activity = session.activity {
+                    Text(activity)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(SessionState.running.color)
+                        .lineLimit(1)
+                } else if justFinished {
+                    Text("Done — click to jump")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(SessionState.done.color)
+                }
                 meta
             }
         }
@@ -678,7 +755,7 @@ struct SessionRow: View {
         }
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(selected ? Theme.rowSelected : hovering ? Theme.rowHover : .clear)
+                .fill(selected ? Theme.rowSelected : hovering ? Theme.rowHover : justFinished ? Color.white.opacity(0.05) : .clear)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -704,10 +781,20 @@ struct SessionRow: View {
             .background(Capsule().fill(Color.white.opacity(0.14)))
             .transition(.opacity)
         } else {
-            Text(session.lastActivity.compactAgo)
-                .font(Theme.rounded(10.5, .medium))
-                .monospacedDigit()
-                .foregroundStyle(Theme.text3)
+            HStack(spacing: 6) {
+                if let host = session.cli?.hostName, session.cli?.isOpen == true {
+                    Text(host)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.text2)
+                        .padding(.horizontal, 6)
+                        .frame(height: 16)
+                        .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.white.opacity(0.1)))
+                }
+                Text(session.lastActivity.compactAgo)
+                    .font(Theme.rounded(10.5, .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.text3)
+            }
         }
     }
 

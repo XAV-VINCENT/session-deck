@@ -12,6 +12,17 @@ enum SessionDeckMain {
         func value(after flag: String) -> String? {
             args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
         }
+        if let bundleId = value(after: "--dump-ax") {
+            guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).first else {
+                print("\(bundleId) is not running")
+                exit(1)
+            }
+            print(AXTabFocus.isTrusted(prompt: true) ? AXTabFocus.dump(pid: app.processIdentifier) : "Accessibility is not allowed for this process")
+            exit(0)
+        }
+        if args.contains("--hook") {
+            HookBridge.runClient()
+        }
         if args.contains("--dump") {
             print(Store().dump())
             return
@@ -36,6 +47,9 @@ enum SessionDeckMain {
         }
         if args.contains("--selftest-notch") {
             NotchController.runSelfTest()
+        }
+        if args.contains("--selftest-hook") {
+            HookBridge.runSelfTest()
         }
         if args.contains("--selftest-notify") {
             Notifier.runSelfTest()
@@ -230,7 +244,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func updateStatusTitle() {
         let current = store.current
         let running = current.filter { $0.state == .running }.count
-        let needsYou = current.filter(DeckFilter.needsYou.admits).count
+        let needsYou = current.filter(\.needsAttention).count
         let title = NSMutableAttributedString()
         let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
         func part(_ count: Int, _ color: NSColor) {

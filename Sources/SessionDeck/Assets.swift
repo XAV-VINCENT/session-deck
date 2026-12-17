@@ -12,6 +12,7 @@ enum Assets {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
         let store = Store(demo: true)
+        store.simpleList = false
         store.loadNow()
         let viewState = DeckViewState(persist: false)
         let actions = DeckActions(open: { _ in }, bringToFront: { _ in })
@@ -333,6 +334,7 @@ extension Assets {
         try? FileManager.default.createDirectory(at: frames, withIntermediateDirectories: true)
 
         let store = Store(demo: true)
+        store.simpleList = false
         store.loadNow()
         let viewState = DeckViewState(persist: false)
         let frame = AnimationFrame()

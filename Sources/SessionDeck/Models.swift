@@ -104,8 +104,13 @@ struct Session: Identifiable, Hashable {
     var cli: CLIInfo?
     /// In Needs you only because Claude Desktop shows it unread (blue dot): nothing else asks for you.
     var isUnread = false
+    /// What a running terminal session is doing right now ("Editing middleware.ts"), from its last tool call.
+    var activity: String?
     /// The session open in its Claude window, whether or not that window is in front.
     var isOpenInClaude = false
+    /// Claude Code's own session id. A hook payload carries that and nothing else that names the session,
+    /// so it is what ties a prompt card to the agent asking. nil for a session that has never run a turn.
+    var cliSessionId: String?
 
     var deepLink: URL { URL(string: "claude://code/continue?session=\(id)")! }
 }
