@@ -31,6 +31,13 @@ struct PendingPrompt: Identifiable, Equatable {
     let sessionId: String
     let cwd: String
     let kind: Kind
+    /// The tool being gated and where Claude Code writes this session's transcript: between them they say
+    /// whether the call has already been decided somewhere else. See `PromptResolution`.
+    let tool: String
+    let transcriptPath: String?
+    /// The session that asked, filled in by the store. The payload names its session only by Claude Code's
+    /// own id, and one project holds many sessions, so without this a card cannot say who is asking.
+    var sessionTitle: String? = nil
     /// Event name and the tool input, kept to build the reply.
     let event: String
     let toolInput: Data
@@ -76,6 +83,8 @@ struct PendingPrompt: Identifiable, Equatable {
             sessionId: sessionId,
             cwd: json["cwd"] as? String ?? "",
             kind: kind,
+            tool: tool,
+            transcriptPath: json["transcript_path"] as? String,
             event: event,
             toolInput: inputData,
             receivedAt: Date()
@@ -456,6 +465,62 @@ extension HookBridge {
         expect("fourth request arrives", waitForPrompt(bridge, count: 1))
         if let prompt = bridge.prompts.first { bridge.answer(prompt.id, reply: nil) }
         expect("Ask in terminal prints nothing", text(terminal.1).isEmpty)
+
+        // A card the user answers somewhere else: Claude Code leaves the hook running, so the transcript
+        // is the only thing that says so. Measured 2026-12-17 on a hook that held a card for 1 m 45 s.
+        func line(_ type: String, _ block: String) -> String {
+            #"{"type":"\#(type)","message":{"content":[\#(block)]}}"#
+        }
+        let use = #"{"type":"tool_use","name":"Bash","id":"toolu_A"}"#
+        let olderUse = #"{"type":"tool_use","name":"Bash","id":"toolu_OLD"}"#
+        let result = #"{"type":"tool_result","tool_use_id":"toolu_A"}"#
+        let otherResult = #"{"type":"tool_result","tool_use_id":"toolu_ZZ"}"#
+
+        let open = PromptResolution.lastCall(transcript: line("assistant", use), tool: "Bash")
+        expect("a call with no result reads as open", open?.id == "toolu_A" && open?.resolved == false,
+               String(describing: open))
+        let answered = PromptResolution.lastCall(transcript: [line("assistant", use), line("user", result)].joined(separator: "\n"), tool: "Bash")
+        expect("a call whose result is in reads as answered", answered?.id == "toolu_A" && answered?.resolved == true,
+               String(describing: answered))
+        let elsewhere = PromptResolution.lastCall(transcript: [line("assistant", use), line("user", otherResult)].joined(separator: "\n"), tool: "Bash")
+        expect("another call's result does not answer this one", elsewhere?.resolved == false, String(describing: elsewhere))
+        expect("a call of another tool is not this card's", PromptResolution.lastCall(transcript: line("assistant", use), tool: "Edit") == nil)
+        let blob = PromptResolution.lastCall(transcript: [line("assistant", use), line("api-request-blob", olderUse)].joined(separator: "\n"), tool: "Bash")
+        expect("a request snapshot does not stand in for the conversation", blob?.id == "toolu_A", String(describing: blob))
+
+        expect("nothing to go on: wait", PromptResolution.step(watched: nil, call: nil) == .wait)
+        expect("first look at an open call latches on to it", PromptResolution.step(watched: nil, call: ("toolu_A", false)) == .watch("toolu_A"))
+        expect("first look at a finished call never drops the card",
+               PromptResolution.step(watched: nil, call: ("toolu_A", true)) == .wait)
+        expect("the latched call being answered drops the card",
+               PromptResolution.step(watched: "toolu_A", call: ("toolu_A", true)) == .drop)
+        expect("the latched call still open keeps the card",
+               PromptResolution.step(watched: "toolu_A", call: ("toolu_A", false)) == .wait)
+        expect("a newer call of the same tool is not the one we latched on to",
+               PromptResolution.step(watched: "toolu_A", call: ("toolu_B", true)) == .wait)
+
+        // Which session is asking: the payload names it only by Claude Code's id.
+        func fixture(_ id: String, _ title: String, cliSessionId: String? = nil, terminalId: String? = nil) -> Session {
+            var session = Session(id: id, instanceId: "i", title: title, project: "p", cwd: "/tmp/p", branch: nil,
+                                  lastActivity: Date(), detail: nil, state: .running, liveStatus: nil,
+                                  isStarred: false, parentId: nil, pullRequests: [], group: nil)
+            session.cliSessionId = cliSessionId
+            if let terminalId {
+                session.cli = CLIInfo(sessionId: terminalId, cwd: "/tmp/p", pid: nil, hostBundleId: nil, hostName: nil)
+            }
+            return session
+        }
+        let desk = fixture("local_1", "AI Operator", cliSessionId: "code-7")
+        let term = fixture("local_2", "Session-deck repository", terminalId: "code-9")
+        func asking(_ sessionId: String) -> String? {
+            let prompt = PendingPrompt(id: "p", sessionId: sessionId, cwd: "/tmp/p", kind: .questions([]),
+                                       tool: "Bash", transcriptPath: nil, event: "PermissionRequest",
+                                       toolInput: Data(), receivedAt: Date())
+            return Store.session(for: prompt, in: [desk, term])?.title
+        }
+        expect("a desktop session is found by its cliSessionId", asking("code-7") == "AI Operator", asking("code-7") ?? "nil")
+        expect("a terminal session is found by its CLI id", asking("code-9") == "Session-deck repository", asking("code-9") ?? "nil")
+        expect("an unknown session names nobody", asking("code-nope") == nil, asking("code-nope") ?? "nil")
 
         unlink(socket)
         print(failures == 0 ? "all passed" : "\(failures) failed")

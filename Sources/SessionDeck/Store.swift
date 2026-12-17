@@ -96,6 +96,10 @@ final class Store: ObservableObject {
     /// (measured once in fifteen transitions on 2026-11-26). So a finish waits one scan to see whether a
     /// question follows it, and a question never waits, because it is the one that actually wants you.
     private var finishHeld: Set<String> = []
+    /// Prompt id -> the tool call it is gating, latched on the first look. See `dropAnsweredElsewhere`.
+    private var watchedCall: [String: String] = [:]
+    /// Long enough for Claude Code to have written the call into the transcript before the first look.
+    static let promptGrace: TimeInterval = 3
     private var timer: Timer?
     private var scanning = false
 
@@ -105,7 +109,10 @@ final class Store: ObservableObject {
             timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in self?.loadNow() }
             return
         }
-        bridge.onChange = { [weak self] prompts in self?.prompts = prompts }
+        bridge.onChange = { [weak self] prompts in
+            guard let self else { return }
+            self.setPrompts(prompts, in: self.snapshot.sessions)
+        }
         bridge.start()
         scan()
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.scan() }
@@ -114,6 +121,44 @@ final class Store: ObservableObject {
     /// Sends the hook's reply (nil: let Claude Code ask in its terminal).
     func reply(to prompt: PendingPrompt, with data: Data?) {
         bridge.answer(prompt.id, reply: data)
+    }
+
+    /// The session a prompt came from. The desktop keeps Claude Code's id as `cliSessionId`; a terminal
+    /// session carries the same id on its CLI info.
+    static func session(for prompt: PendingPrompt, in sessions: [Session]) -> Session? {
+        sessions.first { $0.cliSessionId == prompt.sessionId || $0.cli?.sessionId == prompt.sessionId }
+    }
+
+    private func setPrompts(_ list: [PendingPrompt], in sessions: [Session]) {
+        prompts = list.map { prompt in
+            var named = prompt
+            named.sessionTitle = Self.session(for: prompt, in: sessions)?.title
+            return named
+        }
+        watchedCall = watchedCall.filter { id, _ in list.contains { $0.id == id } }
+    }
+
+    /// Drops a card whose call was decided somewhere else — see `PromptResolution` for why the socket
+    /// cannot say so. The first look must find the call still open: a prompt whose newest call is already
+    /// resolved when we first see it cannot be told apart from an older call of the same tool, so it is
+    /// left alone rather than guessed at, and a live card is never dropped by a mistaken match.
+    private func dropAnsweredElsewhere() {
+        guard !prompts.isEmpty else { return }
+        let now = Date()
+        for prompt in prompts where now.timeIntervalSince(prompt.receivedAt) >= Self.promptGrace {
+            guard let url = PromptResolution.transcriptURL(path: prompt.transcriptPath, cwd: prompt.cwd, sessionId: prompt.sessionId),
+                  let tail = PromptResolution.tail(of: url),
+                  let call = PromptResolution.lastCall(transcript: tail, tool: prompt.tool) else { continue }
+            switch PromptResolution.step(watched: watchedCall[prompt.id], call: call) {
+            case .wait:
+                continue
+            case .watch(let id):
+                watchedCall[prompt.id] = id
+            case .drop:
+                deckLog("prompt \(prompt.id) was answered elsewhere; dropping the card")
+                bridge.answer(prompt.id, reply: nil)
+            }
+        }
     }
 
     /// The shortcut may have changed.
@@ -137,6 +182,8 @@ final class Store: ObservableObject {
             DispatchQueue.main.async {
                 self.scanning = false
                 self.publish(snapshot)
+                self.setPrompts(self.prompts, in: snapshot.sessions)
+                self.dropAnsweredElsewhere()
             }
         }
     }
@@ -407,7 +454,8 @@ final class Store: ObservableObject {
             parentId: raw.parentId,
             pullRequests: raw.pullRequests,
             group: group,
-            isUnread: unreadOnly
+            isUnread: unreadOnly,
+            cliSessionId: raw.cliSessionId
         )
     }
 
@@ -496,6 +544,8 @@ struct RawSession {
     let parentId: String?
     /// A "btw" side chat, hidden by the Claude sidebar unless it was turned into a full session.
     let isSideChat: Bool
+    /// Claude Code's own session id for this session, as the file keeps it.
+    let cliSessionId: String?
     let statusCategory: String?
     let statusDetail: String?
     let needsAction: String?
@@ -521,6 +571,8 @@ struct RawSession {
         let spawnedFrom = json["spawnedFrom"] as? [String: Any]
         parentId = spawnedFrom?["sessionId"] as? String
         isSideChat = spawnedFrom?["btw"] as? Bool == true && json["btwLoweredFrom"] == nil
+
+        cliSessionId = (json["cliSessionId"] as? String).nonEmpty ?? (json["lastAssistantCliSessionId"] as? String).nonEmpty
 
         let summary = json["postTurnSummary"] as? [String: Any]
         statusCategory = summary?["status_category"] as? String
