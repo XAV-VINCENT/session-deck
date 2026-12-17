@@ -448,6 +448,17 @@ extension HookBridge {
         expect("allow reaches the hook", editOut.contains(#""behavior":"allow""#) && editOut.contains("PermissionRequest"), editOut)
         expect("answered prompt is gone", bridge.prompts.isEmpty)
 
+        // Deny was the one reply nothing exercised, here or by hand: the island's own refusal. It has to
+        // carry a message, or the turn reports a refusal with no reason, and it must NOT interrupt, or a
+        // single "no" to one command kills the whole turn.
+        let denied = client(#"{"hook_event_name":"PermissionRequest","session_id":"s1","cwd":"/tmp/proj","tool_name":"Bash","tool_input":{"command":"rm -rf build"}}"#)
+        expect("a command request arrives", waitForPrompt(bridge, count: 1))
+        if let prompt = bridge.prompts.first { bridge.answer(prompt.id, reply: prompt.permissionReply(allow: false)) }
+        let deniedOut = text(denied.1)
+        expect("deny reaches the hook", deniedOut.contains(#""behavior":"deny""#), deniedOut)
+        expect("a denial says who refused it", deniedOut.contains("Denied from Session Deck"), deniedOut)
+        expect("a denial does not interrupt the turn", deniedOut.contains(#""interrupt":false"#), deniedOut)
+
         let ask = client(#"{"hook_event_name":"PreToolUse","session_id":"s2","cwd":"/tmp/proj","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Which target?","header":"T","multiSelect":false,"options":[{"label":"Production","description":"p"},{"label":"Staging","description":"s"}]}]}}"#)
         expect("question arrives", waitForPrompt(bridge, count: 1))
         if let prompt = bridge.prompts.first {
