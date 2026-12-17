@@ -112,6 +112,7 @@ final class Store: ObservableObject {
         bridge.onChange = { [weak self] prompts in
             guard let self else { return }
             self.setPrompts(prompts, in: self.snapshot.sessions)
+            self.handBackToTheWindow()
         }
         bridge.start()
         scan()
@@ -127,6 +128,27 @@ final class Store: ObservableObject {
     /// session carries the same id on its CLI info.
     static func session(for prompt: PendingPrompt, in sessions: [Session]) -> Session? {
         sessions.first { $0.cliSessionId == prompt.sessionId || $0.cli?.sessionId == prompt.sessionId }
+    }
+
+    /// A request for the session you are looking at belongs to THAT window, not the island. Claude Code
+    /// runs the hook BEFORE the tool, so while the island holds a question the window's own card is a
+    /// preview and will not take a click: one of the two is live at a time, and it is whichever you are
+    /// looking at. Handing the request back is the same move as "Ask in terminal", made automatic.
+    /// Same rule as the alert that stays quiet for the session in front of you.
+    static func handsBack(session: Session, instancePid: pid_t?, frontPid: pid_t?) -> Bool {
+        Notifier.isWatching(isOpen: session.isOpenInClaude, instancePid: instancePid, frontPid: frontPid, away: false)
+    }
+
+    private func handBackToTheWindow() {
+        guard !prompts.isEmpty else { return }
+        let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        for prompt in prompts {
+            guard let session = Self.session(for: prompt, in: snapshot.sessions),
+                  Self.handsBack(session: session, instancePid: snapshot.instance(session.instanceId)?.pid,
+                                 frontPid: frontPid) else { continue }
+            deckLog("prompt \(prompt.id): \(session.title) is in front of you; handing it back to its window")
+            bridge.answer(prompt.id, reply: nil)
+        }
     }
 
     private func setPrompts(_ list: [PendingPrompt], in sessions: [Session]) {
@@ -183,6 +205,7 @@ final class Store: ObservableObject {
                 self.scanning = false
                 self.publish(snapshot)
                 self.setPrompts(self.prompts, in: snapshot.sessions)
+                self.handBackToTheWindow()
                 self.dropAnsweredElsewhere()
             }
         }

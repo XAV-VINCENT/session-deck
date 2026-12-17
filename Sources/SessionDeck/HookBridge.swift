@@ -518,6 +518,15 @@ extension HookBridge {
                                        toolInput: Data(), receivedAt: Date())
             return Store.session(for: prompt, in: [desk, term])?.title
         }
+        var watched = desk
+        watched.isOpenInClaude = true
+        expect("a request for the window you are looking at goes back to it",
+               Store.handsBack(session: watched, instancePid: 42, frontPid: 42))
+        expect("another app in front keeps the card in the island",
+               !Store.handsBack(session: watched, instancePid: 42, frontPid: 7))
+        expect("a session not open in Claude keeps the card in the island",
+               !Store.handsBack(session: desk, instancePid: 42, frontPid: 42))
+
         expect("a desktop session is found by its cliSessionId", asking("code-7") == "AI Operator", asking("code-7") ?? "nil")
         expect("a terminal session is found by its CLI id", asking("code-9") == "Session-deck repository", asking("code-9") ?? "nil")
         expect("an unknown session names nobody", asking("code-nope") == nil, asking("code-nope") ?? "nil")
